@@ -17,7 +17,7 @@
  *    another login, not even when this one hits its limit. omp may still spend a saved
  *    reset on this login, as its claudeResets settings allow. Konvoy starts omp only
  *    once it has found that login in omp; should it be missing anyway, the session can
- *    reach no Claude login at all.
+ *    reach no Claude login until it is there (a /login in the pane).
  *
  * 3. Handoff. A prompt cache belongs to one login and lasts at most an hour, so a long
  *    chat that waits out a limit, or moves to another account, is sent again in full.
@@ -33,7 +33,8 @@
  *    (KONVOY_ACCOUNT_KEY). The numbers are the ones omp has: its usage reports are
  *    cached per login for 5 minutes, shared by all omp processes, and the extension
  *    never asks for fresh ones, so omp fetches no more often than its status line
- *    already makes it.
+ *    already makes it. The report says when omp fetched them, so the helper ranks it
+ *    against a Claude Code pane's by that time, not by when the file was written.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -48,6 +49,9 @@ const JOB_KINDS: Record<string, string> = { bash: "shell", task: "subagent" };
 const QUIET_MS = 4000;
 const POLL_MS = 2000;
 const USAGE_EVERY_MS = 5 * 60_000;
+// How long the end of a turn waits for omp's usage numbers before it skips the handoff
+// check. They are usually cached; a fetch that hangs must not keep the pane working.
+const USAGE_WAIT_MS = 5000;
 
 // omp's provider id for Claude, and the windows of a Claude login that block it.
 const PROVIDER = "anthropic";
@@ -129,11 +133,12 @@ interface Report {
 }
 
 // A login's usage report, matched as omp matches them: the org, then the account id,
-// else the email.
+// else the email. A login known without its org (stored before omp kept orgs) skips
+// the org.
 export function loginReport<R extends Report>(reports: readonly R[] | null | undefined, login: Login): R | undefined {
 	return reports?.find(report => {
 		const meta = report.metadata ?? {};
-		if (report.provider !== PROVIDER || lower(meta.orgId) !== login.org) return false;
+		if (report.provider !== PROVIDER || (login.org && lower(meta.orgId) !== login.org)) return false;
 		const accountId = lower(meta.accountId);
 		return login.accountId && accountId ? accountId === login.accountId : lower(meta.email) === login.email;
 	});
@@ -203,7 +208,9 @@ export default function konvoy(pi: ExtensionAPI): void {
 		// Konvoy creates the file when it opens the pane.
 		if (!fs.existsSync(file)) return;
 		const time = (Date.now() / 1000).toFixed(3);
-		const line = [time, event, resumableId(ctx), tool, "", "", tasks].join("\t");
+		// A subagent's dialog leaves the id out: the pane's chat is the main session's.
+		const id = ctx.agent?.kind === "sub" ? "" : resumableId(ctx);
+		const line = [time, event, id, tool, "", "", tasks].join("\t");
 		try {
 			fs.appendFileSync(file, `${line}\n`);
 		} catch {
@@ -265,41 +272,44 @@ export default function konvoy(pi: ExtensionAPI): void {
 		ctx.ui.notify(`Konvoy: ${message}`, "warning");
 	};
 
-	// omp's identity key for the login, email:<address>|org:<id>, taken from the stored
-	// login so it matches exactly. Exactly one stored login must match; an OmpLogin of an
-	// email alone may match several organizations.
+	// omp's identity key for the login, as restrict() matches it. omp's credential
+	// snapshot carries each stored login's key, worked out the way omp does (an older
+	// login stored without its organization has the email alone), and Konvoy's check
+	// matched the same keys. Exactly one key must match; an OmpLogin of an email alone
+	// may match several organizations.
 	const resolve = (ctx: ExtensionContext): { key: string; login: Login } | undefined => {
 		if (!wanted) {
 			warnOnce(ctx, "none", `${accountName} has no Claude login in its config dir and no OmpLogin, so this pane can reach no Claude login.`);
 			return undefined;
 		}
-		const rows = ctx.modelRegistry.authStorage.credentials.list(PROVIDER).filter(row => {
-			const credential = row.credential;
-			return credential.type === "oauth" && sameLogin(wanted, { email: lower(credential.email), org: lower(credential.orgId), accountId: "" });
-		});
-		if (rows.length !== 1) {
+		const matches = new Map<string, { login: Login; accountId: string }>();
+		for (const entry of ctx.modelRegistry.authStorage.credentials.snapshot().credentials) {
+			if (entry.provider !== PROVIDER || entry.credential.type !== "oauth" || !entry.identityKey) continue;
+			const stored = parseOmpLogin(entry.identityKey);
+			if (stored && sameLogin(wanted, stored)) matches.set(entry.identityKey, { login: stored, accountId: lower(entry.credential.accountId) });
+		}
+		if (matches.size !== 1) {
 			warnOnce(
 				ctx,
 				"missing",
-				rows.length === 0
+				matches.size === 0
 					? `omp has no login for ${accountName}. Log in to it with /login, or this pane cannot reach Claude.`
 					: `the OmpLogin of ${accountName} is an email with several organizations in omp. Add |org:<id> to it (konvoy --omp-logins prints the lines); until then this pane can reach no Claude login.`,
 			);
 			return undefined;
 		}
-		const credential = rows[0].credential;
-		const stored = credential.type === "oauth" ? credential : undefined;
-		const org = stored?.orgId?.trim() || wanted.org;
+		const [[key, match]] = matches;
 		return {
-			key: `email:${wanted.email}|org:${org}`,
-			login: { email: wanted.email, org: lower(org), accountId: wanted.accountId || lower(stored?.accountId) },
+			key,
+			login: { email: match.login.email, org: match.login.org || wanted.org, accountId: wanted.accountId || match.accountId },
 		};
 	};
 
-	// Each session restricts itself once, before its first request: the main session
-	// when it starts or switches, a subagent (which inherits no restriction) when its
-	// first run or request begins. Side requests use the main session's id. A login
-	// that cannot be found leaves the session no Claude login at all.
+	// Each session restricts itself before its first request: the main session when it
+	// starts or switches, a subagent (which inherits no restriction) when its first run
+	// or request begins. Side requests use the main session's id. A login that cannot be
+	// found leaves the session no Claude login, and is looked for again at its next run
+	// or request, so a /login in the pane takes effect without a restart.
 	const bind = (ctx: ExtensionContext): void => {
 		if (!fromKonvoy) return;
 		if (ompLoginIgnored) {
@@ -307,11 +317,18 @@ export default function konvoy(pi: ExtensionAPI): void {
 		}
 		const id = ctx.sessionManager.getSessionId();
 		if (!id || bound.has(id)) return;
-		const found = resolve(ctx);
-		if (found) login = found.login;
+		let found: { key: string; login: Login } | undefined;
+		try {
+			found = resolve(ctx);
+		} catch (error) {
+			pi.logger.warn("Konvoy: looking up the session's login failed", { error: String(error) });
+		}
 		try {
 			ctx.modelRegistry.authStorage.sessions.restrict(PROVIDER, id, found ? [found.key] : []);
-			bound.add(id);
+			if (found) {
+				login = found.login;
+				bound.add(id);
+			}
 		} catch (error) {
 			pi.logger.warn("Konvoy: binding the session to its login failed", { error: String(error) });
 		}
@@ -326,15 +343,19 @@ export default function konvoy(pi: ExtensionAPI): void {
 	let usageCtx: ExtensionContext | undefined;
 	let usageTimer: ReturnType<typeof setInterval> | undefined;
 
-	// Written only when the numbers changed, and only while Konvoy runs (it creates the
-	// folder and removes the file when the pane closes).
+	// Written only when the numbers changed, and only while the pane is open: Konvoy
+	// removes the event file and the report when it closes the pane, so a report that
+	// comes in after that is dropped. "as_of" is when omp fetched the numbers, which
+	// may be minutes before this report.
+	const paneOpen = (): boolean => fs.existsSync(file) && fs.existsSync(reportDir);
 	const reportUsage = async (ctx: ExtensionContext): Promise<void> => {
-		if (!accountKey || !login || !fs.existsSync(reportDir)) return;
+		if (!accountKey || !login || !paneOpen()) return;
 		const reports = await ctx.modelRegistry.authStorage.usage.reports({ provider: PROVIDER });
-		const report = loginReport(reports as Report[] | null, login);
-		if (!report) return;
+		const report = loginReport(reports as (Report & { fetchedAt?: number })[] | null, login);
+		if (!report || !paneOpen()) return;
 		const doc = {
 			account: accountKey,
+			as_of: typeof report.fetchedAt === "number" ? Math.round(report.fetchedAt / 100) / 10 : undefined,
 			five_hour: windowFigures(report, "anthropic:5h"),
 			seven_day: windowFigures(report, "anthropic:7d"),
 			resets: savedResets(report),
@@ -371,10 +392,15 @@ export default function konvoy(pi: ExtensionAPI): void {
 		if ((ctx.getContextUsage()?.tokens ?? 0) < handoffMinTokens) return;
 		// omp's title stays still while the usage is checked and during a compaction,
 		// which Konvoy would take for the turn being over. Its static working form keeps
-		// the pane busy until the end.
+		// the pane busy until the end. The check waits USAGE_WAIT_MS at most.
 		ctx.ui.setTitle(`π : ${ctx.sessionManager.getSessionName() || path.basename(ctx.cwd)}`);
 		try {
-			const reports = await ctx.modelRegistry.authStorage.usage.reports({ provider: PROVIDER });
+			let reports: unknown;
+			try {
+				reports = await ctx.modelRegistry.authStorage.usage.reports({ provider: PROVIDER, signal: AbortSignal.timeout(USAGE_WAIT_MS) });
+			} catch {
+				return; // too slow or failed: the next turn checks again
+			}
 			const window = windowPastMark(loginReport(reports as Report[] | null, login), handoffAt);
 			if (!window) return;
 			const key = `${ctx.sessionManager.getSessionId()}|${window.key}`;

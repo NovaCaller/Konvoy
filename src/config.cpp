@@ -67,6 +67,15 @@ Config::Config(const QString &file)
 
 void Config::loadAccounts()
 {
+    // Read once, so a wrong word is reported once.
+    const QString defaultHarness = m_config->group(QStringLiteral("General")).readEntry("Harness", QString());
+    if (!defaultHarness.isEmpty()) {
+        const std::optional<Harness> harness = Harnesses::fromKey(defaultHarness);
+        if (!harness) {
+            qWarning("konvoy: [General] Harness is claude or omp, not %s; using claude", qPrintable(defaultHarness));
+        }
+        m_defaultHarness = harness.value_or(Harness::Claude);
+    }
     const QStringList keys = m_config->group(QStringLiteral("General")).readEntry("Accounts", QStringList());
     // A palette colour follows the entry's place in the list, so giving one entry its
     // own colour changes no other entry's.
@@ -166,19 +175,6 @@ QString Config::shell() const
         s = qEnvironmentVariable("SHELL", QStringLiteral("/bin/sh"));
     }
     return s;
-}
-
-Harness Config::defaultHarness() const
-{
-    const QString key = m_config->group(QStringLiteral("General")).readEntry("Harness", QString());
-    if (key.isEmpty()) {
-        return Harness::Claude;
-    }
-    const std::optional<Harness> harness = Harnesses::fromKey(key);
-    if (!harness) {
-        qWarning("konvoy: [General] Harness is claude or omp, not %s; using claude", qPrintable(key));
-    }
-    return harness.value_or(Harness::Claude);
 }
 
 QStringList Config::readFolders(const char *key) const

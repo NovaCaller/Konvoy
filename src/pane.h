@@ -148,6 +148,7 @@ private:
     void releaseReservedShortcuts();
     void adoptSession();
     void setCaption(const QString &caption);
+    void takeTitle(const QString &title);
     void setState(PaneState state);
     void watchClaude();
     void watchProgram();
@@ -176,6 +177,7 @@ private:
     TerminalInterface *m_terminal = nullptr;
     bool m_launched = false; // the shell runs; an omp pane starts it once its login is checked
     bool m_restarting = false; // a restart waits for omp's logins
+    bool m_refused = false;    // the harness was refused: the shell only printed why
     QString m_sessionPath; // D-Bus path of the Konsole session inside this process
     qint64 m_claudePid = 0; // the harness's process (claude or omp) last seen in this pane
     QString m_sessionId;

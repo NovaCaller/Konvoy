@@ -54,6 +54,10 @@ void prefetch(const QString &shell);
 // omp's absolute path, empty when neither Konvoy's PATH nor the shell's finds it.
 QString executable();
 bool installed();
+// omp may have been installed since it was not found. Looks again in the PATH found
+// before; with askShell also asks the shell for its PATH anew, in the background, as
+// installing bun changes it and a slow shell may not have answered the first time.
+void lookAgain(bool askShell = false);
 // Konvoy's environment with the shell's PATH, for running omp: omp is a bun script and
 // needs to find bun too.
 QProcessEnvironment environment();

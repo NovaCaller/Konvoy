@@ -56,6 +56,14 @@ const QRegularExpression &ompTitlePattern()
     return title;
 }
 
+// With its tui.titleState setting off omp writes "π: <label>", or "π", which says
+// nothing about its state.
+const QRegularExpression &ompPlainTitlePattern()
+{
+    static const QRegularExpression title(QStringLiteral("^\\x{03C0}(?:: +(.*))?$"));
+    return title;
+}
+
 // Quoted for the shell, which runs the pane's command line.
 QString shellQuote(const QString &text)
 {
@@ -572,7 +580,12 @@ bool Pane::createTerminal()
 
 void Pane::launch(const QString &shell, const QString &resumeSession, const HarnessCheck &check)
 {
-    if (m_launched || !createTerminal()) {
+    if (m_launched) {
+        return;
+    }
+    // Until now the pane held the keys itself, if it was given them (see focusTerminal).
+    const bool focused = window()->focusWidget() == this;
+    if (!createTerminal()) {
         return;
     }
     // A harness that cannot start (no login omp keeps, omp gone, an account that runs
@@ -596,9 +609,11 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
     };
     // Konvoy's omp extension binds the session to the account's login (the Claude login
     // in its config dir, else OmpLogin), reports that login's usage under the account's
-    // key, and hands long chats off before the login runs out. Also set for a refused
-    // omp pane: its shell keeps them for a restart.
+    // key, and hands long chats off before the login runs out. omp itself runs in
+    // OmpDir, where Konvoy looked for its logins and chats. Also set for a refused omp
+    // pane: its shell keeps them for a restart.
     if (isOmp()) {
+        vars.append({QByteArrayLiteral("PI_CODING_AGENT_DIR"), m_account.ompDir});
         vars.append({QByteArrayLiteral("KONVOY_ACCOUNT_DIR"), m_account.configDir});
         vars.append({QByteArrayLiteral("KONVOY_ACCOUNT_NAME"), m_account.name});
         vars.append({QByteArrayLiteral("KONVOY_ACCOUNT_KEY"), m_account.key});
@@ -616,13 +631,13 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
         qunsetenv(name.constData());
     }
     m_launched = true;
+    m_refused = refused;
     adoptSession();
     if (refused) {
         m_exited = true;
         recompute();
     }
-    // The pane was made current when it opened, before it had a terminal to focus.
-    if (m_current) {
+    if (focused) {
         focusTerminal();
     }
 }
@@ -670,6 +685,12 @@ void Pane::setCaption(const QString &caption)
     if (isOmp()) {
         const QRegularExpressionMatch match = ompTitlePattern().match(trimmed);
         if (!match.hasMatch()) {
+            // The label only. Without the symbols the state comes from the extension's
+            // events alone, as for a Claude pane without titles.
+            const QRegularExpressionMatch plain = ompPlainTitlePattern().match(trimmed);
+            if (plain.hasMatch()) {
+                takeTitle(plain.captured(1).trimmed());
+            }
             return;
         }
         symbol = match.captured(1);
@@ -733,13 +754,18 @@ void Pane::setCaption(const QString &caption)
         m_seen = false;
     }
     m_animating = animating;
+    takeTitle(title);
+    recompute();
+}
+
+void Pane::takeTitle(const QString &title)
+{
     // omp leaves the label out before a session has a title or folder; the last stays.
     if (!title.isEmpty() && title != m_title) {
         m_title = title;
         m_header->update();
         Q_EMIT changed(this);
     }
-    recompute();
 }
 
 void Pane::openEventFile()
@@ -965,12 +991,25 @@ void Pane::restartClaude()
         return;
     }
     m_restarting = true;
+    if (isOmp()) {
+        Omp::lookAgain(true);
+    }
     checkHarness(0, [this](const HarnessCheck &check) {
         m_restarting = false;
         if (!m_terminal || m_state != PaneState::Exited) {
             return;
         }
-        m_terminal->sendInput((check.works() ? launchCommand(m_sessionId) : refusalCommand(check)) + QLatin1Char('\n'));
+        QString command = check.works() ? launchCommand(m_sessionId) : refusalCommand(check);
+        if (m_refused) {
+            // The shell that printed the refusal started before the cause was fixed, and
+            // installing omp (or bun) changes the PATH its start files set. A fresh
+            // interactive shell reads them again, as at the pane's start (see
+            // paneHelperPath).
+            command = QStringLiteral(" exec \"${KONVOY_SHELL:-$SHELL}\" -i -c ")
+                + shellQuote(command + QStringLiteral("; exec \"${KONVOY_SHELL:-$SHELL}\" -i"));
+        }
+        m_refused = !check.works();
+        m_terminal->sendInput(command + QLatin1Char('\n'));
         focusTerminal();
     });
 }
@@ -1051,7 +1090,13 @@ void Pane::focusTerminal()
 {
     if (m_part && m_part->widget()) {
         m_part->widget()->setFocus(Qt::OtherFocusReason);
+        return;
     }
+    // No terminal yet: an omp pane waits for omp's logins. The pane takes the keys
+    // itself, so it counts as the one typed into (MainWindow::updateSelection) and what
+    // is typed meanwhile does not land in the pane that had them; launch() hands them
+    // to the terminal.
+    setFocus(Qt::OtherFocusReason);
 }
 
 QString Pane::shownTitle() const

@@ -167,6 +167,9 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
     setWindowTitle(QStringLiteral("New pane"));
     auto *layout = new QVBoxLayout(this);
     layout->setSpacing(8);
+    // omp installed since Konvoy started shows up here; asking the shell anew is left to
+    // a pane's Restart, so the dialog never waits for one.
+    Omp::lookAgain();
 
     layout->addWidget(sectionLabel(QStringLiteral("Account"), this));
     auto *accountRow = new QHBoxLayout;

@@ -253,6 +253,26 @@ bool installed()
     return !executable().isEmpty();
 }
 
+void lookAgain(bool askShell)
+{
+    ShellPath &s = shellPath();
+    if (!s.known || !s.omp.isEmpty()) {
+        return; // still looking, or found
+    }
+    const QString own = QStandardPaths::findExecutable(QStringLiteral("omp"));
+    if (!own.isEmpty()) {
+        s.omp = own;
+        s.path = ownPath();
+        return;
+    }
+    s.omp = QStandardPaths::findExecutable(QStringLiteral("omp"), s.path);
+    if (s.omp.isEmpty() && askShell) {
+        s.known = false;
+        s.path.clear();
+        startShell();
+    }
+}
+
 QProcessEnvironment environment()
 {
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();

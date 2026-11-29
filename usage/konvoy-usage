@@ -13,12 +13,15 @@ request. A status line in a Konvoy pane writes them to statusline/<pane>.json
 next to the output file (konvoy-statusline does that), as {"config_dir": DIR,
 "five_hour": {"percent": P, "resets_at": EPOCH}, "seven_day": {...}}, rewritten
 only when they change. Konvoy's omp extension writes the same for the login of
-an omp pane, with "account": KEY in place of the config dir and the saved
-resets omp knows as "resets": {"available": N, "expires_at": EPOCH}. A report
+an omp pane, with "account": KEY in place of the config dir, the saved resets
+omp knows as "resets": {"available": N, "expires_at": EPOCH}, and "as_of":
+EPOCH, when omp fetched the numbers (omp caches them for minutes). A report
 with an account key counts for that account; one without counts for the
 account with its config dir, which follows a Claude Code /switch. The newest
-report wins. Konvoy removes the file when the pane closes, so while one exists
-for an account, its numbers are live.
+numbers win: by "as_of", else by when the file was written. The saved resets
+come from the newest omp report and go when it has none. Konvoy removes the
+file when the pane closes, so while one exists for an account, its numbers are
+live.
 
 Without such a file the account shows the numbers Claude Code saved last in its
 own state file, or the last ones this helper had.
@@ -104,8 +107,8 @@ class Account:
         self.source = None
         self.live = False
         self.extra = None
-        self.resets = None     # the saved resets an omp report brought
-        self.resets_at = 0     # when that report was written
+        self.resets = None     # the saved resets the newest omp report brought
+        self.resets_at = 0     # when that report's numbers are from
         self.state_mtime = None
 
     def state_file(self):
@@ -142,17 +145,24 @@ class Account:
 
     def take_report(self, report, mtime):
         self.live = True
+        # An omp report says when omp fetched its numbers; a status line's are as
+        # new as the file.
+        at = report.get("as_of")
+        at = min(at, mtime) if isinstance(at, (int, float)) and at > 0 else mtime
         limits = {}
         for key in WINDOWS.values():
             win = report.get(key)
             if isinstance(win, dict) and isinstance(win.get("percent"), (int, float)):
                 limits[key] = {"percent": win["percent"], "resets_at": epoch(win.get("resets_at"))}
-        if limits and mtime > (self.as_of or 0):
-            self.take(limits, mtime, "omp" if report.get("account") else "statusline")
-        resets = report.get("resets")
-        if isinstance(resets, dict) and isinstance(resets.get("available"), int) and mtime >= self.resets_at:
-            self.resets = {"available": resets["available"], "expires_at": epoch(resets.get("expires_at"))}
-            self.resets_at = mtime
+        omp = bool(report.get("account"))
+        if limits and at > (self.as_of or 0):
+            self.take(limits, at, "omp" if omp else "statusline")
+        # Only omp reports carry saved resets; the newest decides, also when it has none.
+        if omp and at >= self.resets_at:
+            resets = report.get("resets")
+            ok = isinstance(resets, dict) and isinstance(resets.get("available"), int)
+            self.resets = {"available": resets["available"], "expires_at": epoch(resets.get("expires_at"))} if ok else None
+            self.resets_at = at
 
     def document(self):
         doc = {"config_dir": str(self.dir) if self.dir else "", "live": self.live, "source": self.source, "as_of": self.as_of,

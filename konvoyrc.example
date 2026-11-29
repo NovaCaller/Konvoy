@@ -8,7 +8,8 @@
 #   ConfigDir  the account's CLAUDE_CONFIG_DIR, ~/.claude for the default one
 #   OmpCommand optional, what the pane's shell runs to start omp, omp by default
 #   OmpDir     optional, omp's agent folder, whose sessions folder holds omp's
-#              chats, ~/.omp/agent by default
+#              chats, ~/.omp/agent by default. Konvoy runs omp with
+#              PI_CODING_AGENT_DIR set to it.
 #   OmpLogin   optional, the Claude login omp uses when ConfigDir has none:
 #              an email, or <email>|org:<id> when omp has the email in several
 #              organizations. konvoy --omp-logins prints the ready lines.

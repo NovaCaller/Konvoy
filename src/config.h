@@ -67,7 +67,7 @@ public:
 
     QString shell() const;
     // The harness the new pane dialog picks first: [General] Harness, Claude Code by default.
-    Harness defaultHarness() const;
+    Harness defaultHarness() const { return m_defaultHarness; }
 
     QStringList pinnedFolders() const;
     void setPinnedFolders(const QStringList &folders);
@@ -108,4 +108,5 @@ private:
     QString m_usageKeep;
     QList<Account> m_accounts;
     QList<Account> m_programs;
+    Harness m_defaultHarness = Harness::Claude;
 };
