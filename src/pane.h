@@ -1,7 +1,10 @@
 #pragma once
 
 #include "config.h"
+#include "omplogins.h"
 #include "theme.h"
+
+#include <functional>
 
 #include <QPointer>
 #include <QWidget>
@@ -12,6 +15,7 @@ class ReadOnlyPart;
 }
 class TerminalInterface;
 class QKeyEvent;
+class QLabel;
 class Pane;
 
 // Slim bar above each terminal: account badge, folder, chat title, state icon and
@@ -87,7 +91,8 @@ public:
     bool isBusy() const;
     // The user has looked at the pane: done becomes idle.
     void markSeen();
-    // Starts Claude again in the pane's shell, continuing the last chat.
+    // Starts Claude (or omp) again in the pane's shell, continuing the last chat. The
+    // harness is checked again first: omp may have the login by now.
     void restartClaude();
     bool canRestart() const;
 
@@ -126,9 +131,19 @@ protected:
 
 private:
     void start(const QString &shell, const QString &resumeSession);
+    // Makes the Konsole part, in the pane's start: false when it cannot be loaded.
+    bool createTerminal();
+    // Starts the pane's shell with the command; for a refused harness with the reason
+    // printed in its place, and the pane shows exited.
+    void launch(const QString &shell, const QString &resumeSession, const HarnessCheck &check);
+    // The check of the pane's harness for its account: at once, or once omp's logins are
+    // read, when the last read is older than maxAgeMs.
+    void checkHarness(qint64 maxAgeMs, const std::function<void(const HarnessCheck &)> &next);
     // What the pane's shell runs: the account's command for the harness, with omp's
     // extension and the chat to continue.
     QString launchCommand(const QString &resumeSession) const;
+    // Prints why the harness cannot start, in place of it.
+    QString refusalCommand(const HarnessCheck &check) const;
     void setAccount(const Account &account);
     void releaseReservedShortcuts();
     void adoptSession();
@@ -155,9 +170,12 @@ private:
     bool m_minimized = false;
 
     PaneHeader *m_header = nullptr;
+    QLabel *m_waiting = nullptr; // in the terminal's place until the pane starts
     QWidget *m_dropOverlay = nullptr;
     QPointer<KParts::ReadOnlyPart> m_part;
     TerminalInterface *m_terminal = nullptr;
+    bool m_launched = false; // the shell runs; an omp pane starts it once its login is checked
+    bool m_restarting = false; // a restart waits for omp's logins
     QString m_sessionPath; // D-Bus path of the Konsole session inside this process
     qint64 m_claudePid = 0; // the harness's process (claude or omp) last seen in this pane
     QString m_sessionId;

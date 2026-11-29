@@ -76,10 +76,23 @@ void Config::loadAccounts()
         Account a;
         a.key = key;
         a.name = g.readEntry("Name", key);
-        a.command = g.readEntry("Command", QStringLiteral("claude"));
-        a.configDir = QDir::cleanPath(expandHome(g.readEntry("ConfigDir", QStringLiteral("~/.claude"))));
+        a.ompLogin = g.readEntry("OmpLogin", QString()).trimmed();
+        // Neither ConfigDir nor Command, but an OmpLogin: the account runs omp only.
+        const QString configDir = g.readEntry("ConfigDir", QString()).trimmed();
+        const QString command = g.readEntry("Command", QString()).trimmed();
+        if (a.ompLogin.isEmpty() || !configDir.isEmpty() || !command.isEmpty()) {
+            a.command = command.isEmpty() ? QStringLiteral("claude") : command;
+            a.configDir = QDir::cleanPath(expandHome(configDir.isEmpty() ? QStringLiteral("~/.claude") : configDir));
+        }
         a.ompCommand = g.readEntry("OmpCommand", ompDefaultCommand);
         a.ompDir = QDir::cleanPath(expandHome(g.readEntry("OmpDir", ompDefaultDir)));
+        const QString harness = g.readEntry("Harness", QString());
+        if (!harness.isEmpty()) {
+            a.harness = Harnesses::fromKey(harness);
+            if (!a.harness) {
+                qWarning("konvoy: Harness of account %s is claude or omp, not %s; ignored", qPrintable(key), qPrintable(harness));
+            }
+        }
         a.color = QColor::fromString(g.readEntry("Color", QString()));
         if (!a.color.isValid()) {
             a.color = palette().at(paletteIndex % palette().size());
@@ -139,7 +152,7 @@ const Account *Config::accountForConfigDir(const QString &dir) const
     // An unset CLAUDE_CONFIG_DIR means the default ~/.claude.
     const QString wanted = QDir::cleanPath(expandHome(dir.isEmpty() ? QStringLiteral("~/.claude") : dir));
     for (const Account &a : m_accounts) {
-        if (a.configDir == wanted) {
+        if (!a.configDir.isEmpty() && a.configDir == wanted) {
             return &a;
         }
     }

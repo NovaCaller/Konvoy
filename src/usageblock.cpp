@@ -1,5 +1,6 @@
 #include "usageblock.h"
 #include "config.h"
+#include "omplogins.h"
 #include "theme.h"
 #include "usage.h"
 
@@ -94,6 +95,7 @@ UsageBlock::UsageBlock(const Config *config, const UsageModel *model, QWidget *p
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     setMouseTracking(true);
     m_timeLeft = m_config->state()->group(QStringLiteral("Usage")).readEntry("ShowTimeLeft", false);
+    checkLogins();
     m_height = contentHeight();
     // The time left counts down between two updates of the numbers.
     auto *tick = new QTimer(this);
@@ -104,6 +106,7 @@ UsageBlock::UsageBlock(const Config *config, const UsageModel *model, QWidget *p
         }
     });
     connect(model, &UsageModel::changed, this, [this] {
+        checkLogins();
         const int h = contentHeight();
         if (h != m_height) {
             m_height = h;
@@ -135,9 +138,20 @@ QString UsageBlock::resetLine(const AccountUsage *u, qint64 now) const
     return line;
 }
 
-int UsageBlock::accountHeight(const AccountUsage *u, qint64 now) const
+void UsageBlock::checkLogins()
 {
-    return nameHeight + 2 * windowHeight + (resetLine(u, now).isEmpty() ? 0 : lineHeight) + accountGap;
+    m_ompLoginIgnored.clear();
+    for (const Account &account : m_config->accounts()) {
+        if (Logins::ompLoginIgnored(account)) {
+            m_ompLoginIgnored.insert(account.key);
+        }
+    }
+}
+
+int UsageBlock::accountHeight(const QString &key, const AccountUsage *u, qint64 now) const
+{
+    return nameHeight + 2 * windowHeight + (resetLine(u, now).isEmpty() ? 0 : lineHeight) + (m_ompLoginIgnored.contains(key) ? lineHeight : 0)
+        + accountGap;
 }
 
 int UsageBlock::contentHeight() const
@@ -145,7 +159,7 @@ int UsageBlock::contentHeight() const
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     int h = headerHeight;
     for (const Account &account : m_config->accounts()) {
-        h += accountHeight(m_model->usage(account.key), now);
+        h += accountHeight(account.key, m_model->usage(account.key), now);
     }
     return h;
 }
@@ -243,6 +257,13 @@ void UsageBlock::paintEvent(QPaintEvent *)
             p.drawText(QRectF(12, y, w - 22, 16), Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("★ ") + reset);
             y += lineHeight;
         }
+        // No emails here: the tooltip names both logins.
+        if (m_ompLoginIgnored.contains(account.key)) {
+            p.setFont(tiny);
+            p.setPen(Theme::stateColor(PaneState::Permission));
+            p.drawText(QRectF(12, y, w - 22, 16), Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("⚠ OmpLogin ignored"));
+            y += lineHeight;
+        }
         y += accountGap;
     }
 }
@@ -252,6 +273,12 @@ QString UsageBlock::tooltip(int index, qint64 now) const
     const Account &account = m_config->accounts().at(index);
     const AccountUsage *u = m_model->usage(account.key);
     QStringList lines{QStringLiteral("%1 (%2)").arg(account.name, account.key)};
+    if (m_ompLoginIgnored.contains(account.key)) {
+        const std::optional<Login> claude = Logins::claude(account);
+        lines << QStringLiteral("OmpLogin is ignored: the Claude login in ConfigDir decides which login omp uses.")
+              << QStringLiteral("Claude login: %1").arg(claude ? claude->ompLoginText() : QStringLiteral("none"))
+              << QStringLiteral("OmpLogin: %1").arg(account.ompLogin) << QString();
+    }
     if (!u || u->asOf == 0) {
         lines << QStringLiteral("No numbers yet. A pane of this account brings them with its first answer.");
         return lines.join(QLatin1Char('\n'));
@@ -270,7 +297,8 @@ QString UsageBlock::tooltip(int index, qint64 now) const
         }
     }
     const QString source = u->source == QLatin1String("cache") ? QStringLiteral("the numbers Claude Code saved")
-                                                               : QStringLiteral("a Claude Code session of this account");
+        : u->source == QLatin1String("omp")                      ? QStringLiteral("an omp session of this account")
+                                                                 : QStringLiteral("a Claude Code session of this account");
     lines << QStringLiteral("From %1 at %2").arg(source, when(u->asOf, now));
     if (!u->live) {
         lines << QStringLiteral("No pane of this account is open, so they may be out of date.");
@@ -316,7 +344,7 @@ bool UsageBlock::event(QEvent *event)
         const qint64 now = QDateTime::currentSecsSinceEpoch();
         int y = headerHeight;
         for (int i = 0; i < m_config->accounts().size(); ++i) {
-            const int h = accountHeight(m_model->usage(m_config->accounts().at(i).key), now);
+            const int h = accountHeight(m_config->accounts().at(i).key, m_model->usage(m_config->accounts().at(i).key), now);
             if (help->pos().y() >= y && help->pos().y() < y + h) {
                 QToolTip::showText(help->globalPos(), tooltip(i, now), this);
                 return true;

@@ -26,7 +26,7 @@ struct UsageWindow {
 
 struct AccountUsage {
     bool live = false; // a pane of this account is open and reports every change
-    QString source;    // statusline, cache
+    QString source;    // statusline, omp, cache
     qint64 asOf = 0;   // when the numbers were current, epoch seconds
     UsageWindow fiveHour;
     UsageWindow sevenDay;
@@ -35,8 +35,9 @@ struct AccountUsage {
 };
 
 // Reads the usage file the helper writes. Neither sends any request: the numbers are
-// the ones Claude Code reports to its status line or saved itself. The helper is a
-// separate program, started here while Konvoy runs.
+// the ones Claude Code reports to its status line or saved itself, and the ones omp
+// already has for the login of an omp pane. The helper is a separate program, started
+// here while Konvoy runs.
 class UsageModel : public QObject
 {
     Q_OBJECT

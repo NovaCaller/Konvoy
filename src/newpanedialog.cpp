@@ -253,22 +253,42 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
     connect(m_chatsTimer, &QTimer::timeout, this, &NewPaneDialog::fillChats);
     connect(m_path, &QLineEdit::textChanged, m_chatsTimer, qOverload<>(&QTimer::start));
 
-    // Last: the harness. Every account can run either; the chat list follows the choice.
+    // Last: the harness, of those the chosen account offers; the chat list follows it.
     layout->addSpacing(6);
     auto *harnessLabel = sectionLabel(QStringLiteral("Harness"), this);
     layout->addWidget(harnessLabel);
     m_harnessBox = new QComboBox(this);
-    for (const Harness harness : {Harness::Claude, Harness::Omp}) {
-        m_harnessBox->addItem(Harnesses::name(harness), int(harness));
-        m_harnessBox->setItemData(m_harnessBox->count() - 1,
-                                  harness == Harness::Omp ? QStringLiteral("Runs the account's OmpCommand, omp by default")
-                                                          : QStringLiteral("Runs the account's Command"),
-                                  Qt::ToolTipRole);
-    }
-    m_harnessBox->setCurrentIndex(m_harnessBox->findData(int(config->defaultHarness())));
     layout->addWidget(m_harnessBox);
-    m_folderParts.append({harnessLabel, m_harnessBox});
+    // Why a harness cannot start for the account, said below the drop-down.
+    m_harnessReason = new QLabel(this);
+    m_harnessReason->setWordWrap(true);
+    m_harnessReason->setForegroundRole(QPalette::PlaceholderText);
+    layout->addWidget(m_harnessReason);
+    m_folderParts.append({harnessLabel, m_harnessBox, m_harnessReason});
+    // activated comes only from the user (mouse or keys), after currentIndexChanged.
+    connect(m_harnessBox, &QComboBox::activated, this, [this] {
+        m_harnessTouched = true;
+        m_chosen = harness();
+        fillHarnesses();
+    });
     connect(m_harnessBox, &QComboBox::currentIndexChanged, m_chatsTimer, qOverload<>(&QTimer::start));
+    connect(m_accounts, &QButtonGroup::buttonToggled, this, [this](QAbstractButton *, bool checked) {
+        if (checked) {
+            fillHarnesses();
+        }
+    });
+    // omp's logins are read again each time the dialog opens, in the background: about
+    // half a second, from omp's own store.
+    auto *check = OmpLoginCheck::instance();
+    connect(check, &OmpLoginCheck::finished, this, [this](const QString &ompDir) {
+        m_checked.insert(ompDir);
+        fillHarnesses();
+    });
+    for (const Account &account : config->accounts()) {
+        if (Harnesses::offered(account, Harness::Omp) && !m_checked.contains(account.ompDir) && check->request(account.ompDir, 0)) {
+            m_checked.insert(account.ompDir); // answered at once: omp is not installed
+        }
+    }
 
     m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     m_buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Open"));
@@ -277,6 +297,7 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
     connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     fillFolders(config->lastFolder());
+    fillHarnesses();
     fillChats();
     updateOk();
     resize(560, sizeHint().height());
@@ -305,6 +326,78 @@ Harness NewPaneDialog::harness() const
     return m_harnessBox->currentData().toInt() == int(Harness::Omp) ? Harness::Omp : Harness::Claude;
 }
 
+const Account *NewPaneDialog::chosenAccount() const
+{
+    auto *button = qobject_cast<AccountButton *>(m_accounts->checkedButton());
+    return button && !button->account().program ? &button->account() : nullptr;
+}
+
+void NewPaneDialog::fillHarnesses()
+{
+    const Account *account = chosenAccount();
+    // Before an account is chosen, every harness that may come up.
+    QList<Harness> list = account ? Harnesses::offered(*account) : QList<Harness>{Harness::Claude};
+    if (!account && Omp::installed()) {
+        list.append(Harness::Omp);
+    }
+    // An older result counts as not in yet: logins may have changed since.
+    const OmpLogins *logins = account && m_checked.contains(account->ompDir) ? OmpLoginCheck::instance()->result(account->ompDir) : nullptr;
+
+    const Harness before = harness();
+    const bool hadItems = m_harnessBox->count() > 0;
+    {
+        const QSignalBlocker blocker(m_harnessBox);
+        m_harnessBox->clear();
+        m_checks.clear();
+        auto *model = qobject_cast<QStandardItemModel *>(m_harnessBox->model());
+        for (const Harness h : std::as_const(list)) {
+            const HarnessCheck check = account ? Harnesses::check(*account, h, logins) : HarnessCheck();
+            m_checks.insert(int(h), check);
+            m_harnessBox->addItem(Harnesses::name(h), int(h));
+            const QString runs = h == Harness::Omp ? QStringLiteral("Runs the account's OmpCommand, omp by default")
+                                                   : QStringLiteral("Runs the account's Command");
+            m_harnessBox->setItemData(m_harnessBox->count() - 1, check.detail.isEmpty() ? runs : runs + QLatin1Char('\n') + check.detail, Qt::ToolTipRole);
+            if (check.state == HarnessCheck::State::Refused && model) {
+                model->item(m_harnessBox->count() - 1)->setEnabled(false);
+            }
+        }
+        // A choice made by hand stays while it can start; else the first that works.
+        Harness pick = Harnesses::order(*m_config, account ? *account : Account()).first();
+        if (m_harnessTouched && m_checks.contains(int(m_chosen)) && m_checks.value(int(m_chosen)).state != HarnessCheck::State::Refused) {
+            pick = m_chosen;
+        } else if (account) {
+            pick = Harnesses::preferred(*m_config, *account, logins);
+        } else if (!list.contains(pick)) {
+            pick = list.first();
+        }
+        m_harnessBox->setCurrentIndex(qMax(0, m_harnessBox->findData(int(pick))));
+    }
+    // A single harness shows greyed out: there is nothing to choose.
+    m_harnessBox->setEnabled(list.size() > 1 && !isProgram());
+
+    // The reason below: the chosen one's while it waits, else the refused one's.
+    QString reason;
+    QString detail;
+    for (auto it = m_checks.cbegin(); it != m_checks.cend(); ++it) {
+        if (it.value().state == HarnessCheck::State::Refused) {
+            reason = it.value().reason;
+            detail = it.value().detail;
+        }
+    }
+    const HarnessCheck current = m_checks.value(int(harness()));
+    if (current.state == HarnessCheck::State::Pending) {
+        reason = current.reason;
+        detail.clear();
+    }
+    m_harnessReason->setText(reason);
+    m_harnessReason->setToolTip(detail);
+    m_harnessReason->setVisible(!reason.isEmpty());
+    if (hadItems && harness() != before) {
+        m_chatsTimer->start();
+    }
+    updateOk();
+}
+
 QString NewPaneDialog::sessionId() const
 {
     return m_chats->currentData().toString();
@@ -318,8 +411,9 @@ void NewPaneDialog::fillChats()
     QStringList dirs;
     const QString key = accountKey();
     for (const Account &account : m_config->accounts()) {
-        if (key.isEmpty() || account.key == key) {
-            dirs.append(omp ? account.ompDir : account.configDir);
+        const QString dir = omp ? account.ompDir : account.configDir;
+        if ((key.isEmpty() || account.key == key) && !dir.isEmpty()) {
+            dirs.append(dir); // an omp-only account has no Claude Code chats
         }
     }
     const QString keep = sessionId();
@@ -397,8 +491,13 @@ void NewPaneDialog::updateOk()
     auto *button = qobject_cast<AccountButton *>(m_accounts->checkedButton());
     m_folders->setMessage(program ? QStringLiteral("%1 runs in its own pane.\nIt needs no harness, folder or conversation.").arg(button->account().name)
                                   : QString());
+    // A single harness stays greyed out (see fillHarnesses).
+    m_harnessBox->setEnabled(!program && m_harnessBox->count() > 1);
+    m_harnessReason->setVisible(!program && !m_harnessReason->text().isEmpty());
     const QString f = folder();
-    m_buttons->button(QDialogButtonBox::Ok)->setEnabled(program || (!accountKey().isEmpty() && !f.isEmpty() && QDir(f).exists()));
+    // A harness that cannot start, or whose check runs still, keeps Open off.
+    const bool startable = m_checks.value(int(harness())).works();
+    m_buttons->button(QDialogButtonBox::Ok)->setEnabled(program || (!accountKey().isEmpty() && !f.isEmpty() && QDir(f).exists() && startable));
 }
 
 void NewPaneDialog::keyPressEvent(QKeyEvent *event)

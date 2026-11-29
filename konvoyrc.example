@@ -9,10 +9,17 @@
 #   OmpCommand optional, what the pane's shell runs to start omp, omp by default
 #   OmpDir     optional, omp's agent folder, whose sessions folder holds omp's
 #              chats, ~/.omp/agent by default
+#   OmpLogin   optional, the Claude login omp uses when ConfigDir has none:
+#              an email, or <email>|org:<id> when omp has the email in several
+#              organizations. konvoy --omp-logins prints the ready lines.
+#   Harness    optional, claude or omp: the one the new pane dialog picks
+#              first for this account, before [General] Harness
 #   Color      optional, a palette colour is used when missing
 #
-# Every account can run either harness, Claude Code or omp. The new pane dialog
-# picks one for each pane; Harness says which one it picks first, claude or omp.
+# An account runs Claude Code and omp, when omp is installed. One with an
+# OmpLogin and neither ConfigDir nor Command runs omp only. The new pane dialog
+# picks the first harness that can start: the account's Harness, then the
+# Harness below (claude or omp), then the other one.
 
 [General]
 Accounts=A
@@ -32,10 +39,17 @@ ConfigDir=~/.claude
 # Command=CLAUDE_CONFIG_DIR=~/.claude-work claude
 # ConfigDir=~/.claude-work
 #
-# An omp pane runs on the account's Claude login only, the one in ConfigDir's
-# .claude.json, so omp needs that login too: log in to it once with /login in
-# omp. omp keeps all its logins together; Konvoy picks the account's for each
-# pane.
+# An omp pane runs on the account's login only: the Claude login in
+# ConfigDir's .claude.json, else OmpLogin. omp needs that login too: log in to
+# it once with /login in omp. omp keeps all its logins together; Konvoy picks
+# the account's for each pane, and starts no omp without it.
+#
+# An account that runs omp only, without Claude Code: add its key to Accounts,
+# log in to it with /login in omp, and take its line from konvoy --omp-logins.
+#
+# [Account C]
+# Name=omp
+# OmpLogin=me@example.com
 
 # Optional: other terminal programs that get a pane, listed under
 # Programs and each with a group [Program <key>]. Their keys must differ from

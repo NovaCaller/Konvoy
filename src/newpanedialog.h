@@ -5,7 +5,11 @@
 #include <QListWidget>
 
 #include "config.h"
+#include "omplogins.h"
 #include "usage.h"
+
+#include <QHash>
+#include <QSet>
 
 #include <optional>
 
@@ -13,6 +17,7 @@ class QButtonGroup;
 class QComboBox;
 class QTimer;
 class QDialogButtonBox;
+class QLabel;
 class QLineEdit;
 
 // One account in the dialog: badge, name and its usage. An account at its limit is
@@ -68,7 +73,8 @@ public:
     QString folder() const;
     QString sessionId() const; // empty for a new chat
     bool isProgram() const;
-    // The coding agent the account runs in the pane; the config's default at first.
+    // The coding agent the account runs in the pane: the first one that works for it at
+    // first, in the order of its Harness and [General] Harness.
     Harness harness() const;
 
 protected:
@@ -79,10 +85,20 @@ private:
     void togglePin(const QString &folder);
     void updateOk();
     void fillChats();
+    // The drop-down holds the harnesses the chosen account offers, a refused one greyed
+    // with the reason below. Filled again when the account changes and when omp's
+    // logins are read; a choice made by hand stays.
+    void fillHarnesses();
+    const Account *chosenAccount() const; // null before one is chosen, and for a program
 
     Config *m_config;
     QButtonGroup *m_accounts;
     QComboBox *m_harnessBox;
+    QLabel *m_harnessReason;
+    bool m_harnessTouched = false;     // the user picked a harness by hand
+    Harness m_chosen = Harness::Claude; // the one picked by hand
+    QHash<int, HarnessCheck> m_checks;  // of the harnesses in the drop-down
+    QSet<QString> m_checked;            // omp agent dirs whose logins were read since the dialog opened
     FolderList *m_folders;
     QLineEdit *m_path;
     QComboBox *m_chats;

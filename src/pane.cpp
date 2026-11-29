@@ -34,6 +34,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <memory>
 
 namespace
 {
@@ -398,44 +399,16 @@ Pane::Pane(const Config *config, const Account &account, Harness harness, const 
         Q_EMIT minimizeRequested(this);
     });
 
-    const auto factory = KPluginFactory::loadFactory(KPluginMetaData(QStringLiteral("kf6/parts/konsolepart")));
-    if (factory) {
-        m_part = factory.plugin->create<KParts::ReadOnlyPart>(this, this);
-    }
-    m_terminal = m_part ? qobject_cast<TerminalInterface *>(m_part) : nullptr;
-    if (!m_terminal) {
-        auto *error = new QLabel(QStringLiteral("Konsole's terminal component could not be loaded.\n%1").arg(factory.errorString), this);
-        error->setAlignment(Qt::AlignCenter);
-        layout->addWidget(error, 1);
-        setState(PaneState::Exited);
-        return;
-    }
-
-    layout->addWidget(m_part->widget(), 1);
-    setFocusProxy(m_part->widget());
-
-    releaseReservedShortcuts();
-
-    connect(m_part, &KParts::Part::setWindowCaption, this, &Pane::setCaption);
-    connect(m_part, SIGNAL(overrideShortcut(QKeyEvent *, bool &)), this, SLOT(onOverrideShortcut(QKeyEvent *, bool &)));
-    connect(m_part, &QObject::destroyed, this, [this] {
-        m_terminal = nullptr;
-        Q_EMIT terminalClosed(this);
-    });
+    // The terminal comes when the pane starts (see createTerminal). An omp pane waits
+    // for omp's logins first, about half a second, and says so meanwhile.
+    m_waiting = new QLabel(QStringLiteral("Checking omp's logins…"), this);
+    m_waiting->setAlignment(Qt::AlignCenter);
+    m_waiting->setForegroundRole(QPalette::PlaceholderText);
+    layout->addWidget(m_waiting, 1);
 
     setAcceptDrops(true);
     m_dropOverlay = new DropOverlay(this);
     start(config->shell(), isSessionId(resumeSession) ? resumeSession : QString());
-    // Once more after the first event loop turn, for actions Konsole adds late.
-    // Key presses in the terminal tell when the user answers a dialog.
-    QTimer::singleShot(0, this, [this] {
-        releaseReservedShortcuts();
-        if (m_part && m_part->widget()) {
-            for (QWidget *w : m_part->widget()->findChildren<QWidget *>()) {
-                w->installEventFilter(this);
-            }
-        }
-    });
 
     // /switch replaces the claude process with one for another account. Checking the
     // running claude's CLAUDE_CONFIG_DIR keeps the badge right, hooks or not.
@@ -464,6 +437,9 @@ void Pane::releaseReservedShortcuts()
     // runs neither. Konsole's per-session actions ("close session" on Ctrl+Shift+W)
     // live in child GUI clients and on the terminal widgets, not in the part's own
     // collection, so all three places are searched.
+    if (!m_part) {
+        return;
+    }
     QList<QAction *> actions = m_part->actionCollection()->actions();
     QList<KXMLGUIClient *> clients = m_part->childClients();
     while (!clients.isEmpty()) {
@@ -514,11 +490,98 @@ QString Pane::launchCommand(const QString &resumeSession) const
     return command;
 }
 
+void Pane::checkHarness(qint64 maxAgeMs, const std::function<void(const HarnessCheck &)> &next)
+{
+    // Only omp needs its logins read; everything else is known at once.
+    OmpLoginCheck *check = OmpLoginCheck::instance();
+    if (!isOmp() || !Harnesses::offered(m_account, Harness::Omp) || !Omp::installed()) {
+        next(Harnesses::check(m_account, m_harness, nullptr));
+        return;
+    }
+    if (const OmpLogins *logins = check->request(m_account.ompDir, maxAgeMs)) {
+        next(Harnesses::check(m_account, m_harness, logins));
+        return;
+    }
+    const QString dir = m_account.ompDir;
+    auto connection = std::make_shared<QMetaObject::Connection>();
+    *connection = connect(check, &OmpLoginCheck::finished, this, [this, dir, connection, next](const QString &done) {
+        if (done != dir) {
+            return;
+        }
+        disconnect(*connection);
+        next(Harnesses::check(m_account, m_harness, OmpLoginCheck::instance()->result(dir)));
+    });
+}
+
 void Pane::start(const QString &shell, const QString &resumeSession)
 {
-    const QString command = launchCommand(resumeSession);
-    if (command.contains(QStringLiteral(" --resume "))) {
-        m_sessionId = resumeSession;
+    // Kept while omp's logins are read, so a save meanwhile keeps the chat.
+    m_sessionId = resumeSession;
+    // Panes restored together share one read, and a pane from the dialog takes the
+    // dialog's.
+    checkHarness(10000, [this, shell, resumeSession](const HarnessCheck &check) {
+        launch(shell, resumeSession, check);
+    });
+}
+
+bool Pane::createTerminal()
+{
+    // Konsole's part runs its profile's default shell, not the program it is given,
+    // when startProgram comes after the part has been shown. So the part is made here,
+    // right before startProgram, never earlier.
+    auto *layout = static_cast<QVBoxLayout *>(this->layout());
+    delete m_waiting;
+    m_waiting = nullptr;
+    const auto factory = KPluginFactory::loadFactory(KPluginMetaData(QStringLiteral("kf6/parts/konsolepart")));
+    if (factory) {
+        m_part = factory.plugin->create<KParts::ReadOnlyPart>(this, this);
+    }
+    m_terminal = m_part ? qobject_cast<TerminalInterface *>(m_part) : nullptr;
+    if (!m_terminal) {
+        auto *error = new QLabel(QStringLiteral("Konsole's terminal component could not be loaded.\n%1").arg(factory.errorString), this);
+        error->setAlignment(Qt::AlignCenter);
+        layout->addWidget(error, 1);
+        setState(PaneState::Exited);
+        return false;
+    }
+
+    layout->addWidget(m_part->widget(), 1);
+    setFocusProxy(m_part->widget());
+    m_dropOverlay->raise();
+
+    releaseReservedShortcuts();
+
+    connect(m_part, &KParts::Part::setWindowCaption, this, &Pane::setCaption);
+    connect(m_part, SIGNAL(overrideShortcut(QKeyEvent *, bool &)), this, SLOT(onOverrideShortcut(QKeyEvent *, bool &)));
+    connect(m_part, &QObject::destroyed, this, [this] {
+        m_terminal = nullptr;
+        Q_EMIT terminalClosed(this);
+    });
+    // Once more after the first event loop turn, for actions Konsole adds late.
+    // Key presses in the terminal tell when the user answers a dialog.
+    QTimer::singleShot(0, this, [this] {
+        releaseReservedShortcuts();
+        if (m_part && m_part->widget()) {
+            for (QWidget *w : m_part->widget()->findChildren<QWidget *>()) {
+                w->installEventFilter(this);
+            }
+        }
+    });
+    return true;
+}
+
+void Pane::launch(const QString &shell, const QString &resumeSession, const HarnessCheck &check)
+{
+    if (m_launched || !createTerminal()) {
+        return;
+    }
+    // A harness that cannot start (no login omp keeps, omp gone, an account that runs
+    // omp only now) does not start: its shell prints why, and the pane shows exited.
+    // The chat stays for a restart.
+    const bool refused = !isProgram() && check.state != HarnessCheck::State::Works;
+    const QString command = refused ? refusalCommand(check) : launchCommand(resumeSession);
+    if (!refused && !command.contains(QStringLiteral(" --resume "))) {
+        m_sessionId.clear();
     }
     // Konsole expands $VARIABLES in a program's arguments with Konvoy's own
     // environment, so the pane's settings travel as environment variables to a
@@ -531,11 +594,15 @@ void Pane::start(const QString &shell, const QString &resumeSession)
         {QByteArrayLiteral("KONVOY_SHELL"), shell},
         {QByteArrayLiteral("KONVOY_COMMAND"), command},
     };
-    // Konvoy's omp extension binds the session to the account's Claude login, read from
-    // its config dir, and hands long chats off before that login runs out.
+    // Konvoy's omp extension binds the session to the account's login (the Claude login
+    // in its config dir, else OmpLogin), reports that login's usage under the account's
+    // key, and hands long chats off before the login runs out. Also set for a refused
+    // omp pane: its shell keeps them for a restart.
     if (isOmp()) {
         vars.append({QByteArrayLiteral("KONVOY_ACCOUNT_DIR"), m_account.configDir});
         vars.append({QByteArrayLiteral("KONVOY_ACCOUNT_NAME"), m_account.name});
+        vars.append({QByteArrayLiteral("KONVOY_ACCOUNT_KEY"), m_account.key});
+        vars.append({QByteArrayLiteral("KONVOY_OMP_LOGIN"), m_account.ompLogin});
         vars.append({QByteArrayLiteral("KONVOY_OMP_HANDOFF_AT"), QString::number(m_config->ompHandoffAt())});
         vars.append({QByteArrayLiteral("KONVOY_OMP_HANDOFF_MIN_TOKENS"), QString::number(m_config->ompHandoffMinTokens())});
     }
@@ -548,7 +615,28 @@ void Pane::start(const QString &shell, const QString &resumeSession)
     for (const auto &[name, value] : vars) {
         qunsetenv(name.constData());
     }
+    m_launched = true;
     adoptSession();
+    if (refused) {
+        m_exited = true;
+        recompute();
+    }
+    // The pane was made current when it opened, before it had a terminal to focus.
+    if (m_current) {
+        focusTerminal();
+    }
+}
+
+QString Pane::refusalCommand(const HarnessCheck &check) const
+{
+    const QStringList lines{QStringLiteral("konvoy: %1 cannot run %2 in this pane.").arg(m_account.name, Harnesses::name(m_harness)),
+                            QStringLiteral("konvoy: ") + check.reason, QStringLiteral("konvoy: Restart in the header tries again.")};
+    // A space first keeps a restart's line out of the shell's history.
+    QString command = QStringLiteral(" printf '%s\\n'");
+    for (const QString &line : lines) {
+        command += QLatin1Char(' ') + shellQuote(line);
+    }
+    return command;
 }
 
 void Pane::adoptSession()
@@ -863,11 +951,28 @@ void Pane::markSeen()
 
 void Pane::restartClaude()
 {
-    if (!m_terminal || m_state != PaneState::Exited) {
+    if (!m_terminal || m_state != PaneState::Exited || !m_launched) {
         return;
     }
-    m_terminal->sendInput(launchCommand(isProgram() ? QString() : m_sessionId) + QLatin1Char('\n'));
-    focusTerminal();
+    if (isProgram()) {
+        m_terminal->sendInput(launchCommand(QString()) + QLatin1Char('\n'));
+        focusTerminal();
+        return;
+    }
+    // Checked again: omp may have the login by now, or have been installed. A second
+    // click while omp's logins are read does nothing.
+    if (m_restarting) {
+        return;
+    }
+    m_restarting = true;
+    checkHarness(0, [this](const HarnessCheck &check) {
+        m_restarting = false;
+        if (!m_terminal || m_state != PaneState::Exited) {
+            return;
+        }
+        m_terminal->sendInput((check.works() ? launchCommand(m_sessionId) : refusalCommand(check)) + QLatin1Char('\n'));
+        focusTerminal();
+    });
 }
 
 bool Pane::canRestart() const
@@ -964,7 +1069,8 @@ QString Pane::place() const
 
 void Pane::watchClaude()
 {
-    if (!m_terminal) {
+    // Before its shell starts, the pane has no process to look below.
+    if (!m_terminal || !m_launched) {
         return;
     }
     if (isProgram()) {

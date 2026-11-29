@@ -8,8 +8,9 @@
 
 #include <optional>
 
-// The coding agent a pane runs for an account. Every account can run either; the new
-// pane dialog picks one, [General] Harness says which one it picks first.
+// The coding agent a pane runs for an account. An account runs both, or omp only (see
+// Account::ompOnly); the new pane dialog picks one, starting from the account's Harness,
+// then [General] Harness.
 enum class Harness {
     Claude, // Claude Code: hooks in the account's settings.json, chats in ConfigDir/projects
     Omp,    // omp: Konvoy's extension passed on its command line, chats in OmpDir/sessions
@@ -30,9 +31,12 @@ struct Account {
     QString key;       // also the letter on the badge
     QString name;
     QString command;   // run by the pane's shell to start Claude Code (or the program)
-    QString configDir; // absolute, the account's CLAUDE_CONFIG_DIR; empty for a program
+    QString configDir; // absolute, the account's CLAUDE_CONFIG_DIR; empty for a program and an omp-only account
     QString ompCommand; // run by the pane's shell to start omp for this account
     QString ompDir;     // absolute, the omp agent folder whose sessions/ holds its chats
+    // OmpLogin as written: the login omp binds to when ConfigDir has no Claude login.
+    QString ompLogin;
+    std::optional<Harness> harness; // Harness: the one the dialog picks first for this account
     QColor color;
     // Another program instead of Claude Code, such as a chat with a local assistant.
     // Its pane has no folder, chats, hooks or usage; the state comes from its title.
@@ -44,6 +48,9 @@ struct Account {
     QString badge;
 
     QString commandFor(Harness harness) const { return harness == Harness::Omp && !program ? ompCommand : command; }
+    // An account with an OmpLogin and neither ConfigDir nor Command runs omp only. Every
+    // other one offers Claude Code too, also an old one that relies on ~/.claude.
+    bool ompOnly() const { return !program && configDir.isEmpty(); }
 };
 
 // Konvoy's settings, ~/.config/konvoyrc unless another file is given.

@@ -33,10 +33,11 @@ the background and one is still at work.*
 * Several Claude accounts side by side, each in its own colour. Every new
   session asks which account to use, and an account at its limit shows
   greyed out there
-* Every account can run Claude Code or [omp](https://omp.sh). The new pane
-  dialog picks the harness for each session, starting from the one in your
-  config. An omp session stays on its account's login, and a long chat is
-  handed off before that login runs out, so it is not sent again in full
+* Every account can run Claude Code or [omp](https://omp.sh), or omp only.
+  The new pane dialog picks the harness for each session, the first one that
+  can start in the order your config gives. An omp session stays on its
+  account's login, and a long chat is handed off before that login runs out,
+  so it is not sent again in full. omp sessions report their usage too
 * Other terminal programs can get a pane too, such as a chat with a local
   assistant. Listed in your config, they show up in their own row of the new
   pane dialog and get the same states, notifications and sound when they set
@@ -69,8 +70,8 @@ the background and one is still at work.*
 
 ## Install
 
-Konvoy needs Claude Code, KDE Frameworks 6 with Konsole, CMake and extra cmake
-modules to build, and bash and Python 3 for its helpers. omp is optional.
+Konvoy needs Claude Code or omp, KDE Frameworks 6 with Konsole, CMake and extra
+cmake modules to build, and bash and Python 3 for its helpers.
 
 ```sh
 git clone https://github.com/Tobias2909/Konvoy.git
@@ -82,20 +83,25 @@ cp konvoyrc.example ~/.config/konvoyrc
 ```
 
 Then list your accounts in `~/.config/konvoyrc`. The example explains every
-line, and one account is enough. Last, Konvoy adds its hooks to the Claude Code
-settings of every account in your config. They tell Konvoy what each session
-is doing. It shows them before it writes, and your other hooks stay as they are.
+line, and one account is enough. Last, for Claude Code, Konvoy adds its hooks
+to the Claude Code settings of every account in your config. They tell Konvoy
+what each session is doing. It shows them before it writes, and your other
+hooks stay as they are.
 
 ```sh
 konvoy --install-hooks
 ```
 
 Konvoy now sits in your application menu. `konvoy --remove-hooks` takes the
-hooks out again. omp needs no hooks: Konvoy hands omp its own extension when
-it starts it. An omp pane runs on its account's Claude login only, so log in
-to each account once in omp with `/login`.
+hooks out again.
 
-Konvoy sends no requests of its own. The usage numbers are the ones Claude Code
+omp needs no hooks: Konvoy hands omp its own extension when it starts it. An
+omp session runs on its account's login only, the account's Claude Code login
+or else its `OmpLogin`, so log in to each account once in omp with `/login`.
+`konvoy --omp-logins` prints a ready `OmpLogin` line for each login omp has.
+
+Konvoy sends no requests of its own. omp sessions report the numbers omp
+already has for their login. For Claude Code, the usage numbers are the ones it
 hands to its status line after every answer. To pass them on, add these two
 lines to your status line script.
 

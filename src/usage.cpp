@@ -84,6 +84,8 @@ void UsageModel::startHelper(const Config *config)
     }
     // The usage file sits in the runtime folder, which a reboot empties; the kept copy does not.
     QStringList args{QStringLiteral("--output"), filePath(), QStringLiteral("--keep"), config->usageKeepFile()};
+    // An omp-only account has no config dir: "KEY=". Its numbers come from its omp panes,
+    // whose reports name the account.
     for (const Account &account : config->accounts()) {
         args << QStringLiteral("--account") << account.key + QLatin1Char('=') + account.configDir;
     }
@@ -138,7 +140,9 @@ void UsageModel::load()
         const QJsonObject limits = a.value(QLatin1String("limits")).toObject();
         u.fiveHour = readWindow(limits.value(QLatin1String("five_hour")).toObject());
         u.sevenDay = readWindow(limits.value(QLatin1String("seven_day")).toObject());
-        const QJsonObject resets = a.value(QLatin1String("extra")).toObject().value(QLatin1String("resets")).toObject();
+        // The extra command's resets win over the ones omp reports.
+        const QJsonValue extraResets = a.value(QLatin1String("extra")).toObject().value(QLatin1String("resets"));
+        const QJsonObject resets = extraResets.isObject() ? extraResets.toObject() : a.value(QLatin1String("resets")).toObject();
         u.resetsAvailable = resets.value(QLatin1String("available")).toInt();
         u.resetsExpireAt = qint64(resets.value(QLatin1String("expires_at")).toDouble());
         m_accounts.insert(it.key(), u);

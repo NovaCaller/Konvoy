@@ -40,10 +40,11 @@ side and shows at a glance which of them is waiting for you.
 
 ## Accounts
 
-Konvoy works with any number of Claude Code accounts, one or more. Nothing
+Konvoy works with any number of Claude accounts, one or more. Nothing
 in the code assumes a fixed count. Each account is an entry in the config
 with a letter, a colour, the command that starts it and its config dir
-(`CLAUDE_CONFIG_DIR`). Accounts without a colour get the next one from a
+(`CLAUDE_CONFIG_DIR`); an account that runs omp only has neither, but an
+`OmpLogin` (see "Harnesses"). Accounts without a colour get the next one from a
 built in palette. Its first three are bright: violet, magenta and cyan. A
 badge shows the account letter in its colour, in a dark square tinted with
 the colour and framed in it. The sidebar, the new pane dialog and the usage
@@ -57,10 +58,28 @@ list, so giving one entry a colour leaves the others' as they were.
 
 ## Harnesses
 
-Every account can run either of two harnesses, Claude Code or omp. The new
-pane dialog picks one for each pane, starting from `[General] Harness`
-(`claude` or `omp`, `claude` when missing). The pane keeps its harness for its
-whole life, through a restart and a restore.
+An account runs two harnesses, Claude Code and omp, or omp only. The new pane
+dialog picks one for each pane. The pane keeps its harness for its whole life,
+through a restart and a restore. Claude Code stays the primary one: the
+factory default, listed first.
+
+* **What an account offers.** Claude Code, unless the account has an
+  `OmpLogin` and neither `ConfigDir` nor `Command`: such an account runs omp
+  only. An old config that relies on the `~/.claude` default keeps offering
+  Claude Code. omp, whenever it is installed. When `omp` is not found, the
+  drop-down leaves it out, except on an omp-only account, where it shows
+  greyed with "omp not found". There is no list of harnesses per account.
+* **Which one comes first.** The first that works, in this order: the
+  account's `Harness`, `[General] Harness` (`claude` when missing), the other
+  one. Claude Code works whenever it is offered, even without a login: it logs
+  in by itself. omp works when the account's login can be named and omp keeps
+  it (see "Logins"). `--open A:<folder>` takes the same rule, with no syntax of
+  its own.
+* **Where omp is.** Konvoy's own PATH often lacks omp's folder (`~/.bun/bin`,
+  added in `~/.zshrc`). So when Konvoy does not find `omp` itself, it asks the
+  user's interactive shell for its PATH once at start, in the background, as
+  the panes would run it, and runs omp with that PATH (omp is a bun script and
+  needs to find bun too).
 
 | | Claude Code | omp |
 |---|---|---|
@@ -69,14 +88,15 @@ whole life, through a restart and a restore.
 | Process | `claude` | `omp` (omp renames itself from `bun` at start) |
 | Title | `◐`/`◑` while working, `✳` otherwise | `π ⠋ label` while working, `π > label` on your turn, `π ! label` while it waits for you |
 | Events | Konvoy's hooks in the account's `settings.json` | Konvoy's omp extension |
-| Login | the account's (`ConfigDir`) | the account's, picked from omp's logins |
-| Usage | its status line | none |
+| Login | the account's (`ConfigDir`) | the account's Claude login, else `OmpLogin`, picked from omp's logins |
+| Usage | its status line | Konvoy's omp extension, from omp's own numbers |
 
 ### Logins
 
-An omp pane is bound to its account's Claude login, as a Claude pane is: the
-login in `ConfigDir/.claude.json` (`~/.claude.json` for `~/.claude`), whose
-email and organization pick the matching one of omp's stored logins. omp keeps
+An omp pane is bound to its account's login, as a Claude pane is. The Claude
+login in `ConfigDir/.claude.json` (`~/.claude.json` for `~/.claude`) decides;
+`OmpLogin` counts only when there is none. Its email and organization pick
+the matching one of omp's stored logins. omp keeps
 all its logins in one place, and on its own it moves a session to another
 login when the one it uses runs low (its reserve, the last 10 % by default),
 runs out or sits idle for an hour. Every move sends the whole chat again,
@@ -87,8 +107,34 @@ subagents do not inherit a restriction. omp then never moves it, not even at
 the limit: requests fail until the window resets, unless omp spends a saved
 reset on that login (its `claudeResets` settings). Moving a chat to another
 account is the user's choice: continue it in a new pane of that account.
-Without a login in `.claude.json`, or without that login in omp, the pane
-says so in omp.
+
+`OmpLogin` is an email, or `<email>|org:<id>`; the `email:` in front is
+optional, so omp's identity key can be pasted as it is. Organization names are
+not taken. Only Claude logins (omp's `anthropic` provider) are bound; the
+syntax leaves room for a provider in front later. `konvoy --omp-logins` prints
+one ready `OmpLogin=` line per login omp keeps, with its organization's name
+and the accounts bound to it, for each `OmpDir` the accounts use.
+
+Konvoy refuses omp for an account when no login can be named, when omp does
+not keep it, when an `OmpLogin` email has several organizations in omp and
+names none, when omp is not installed, and for a restored pane whose harness
+the account no longer offers (it became omp-only, or omp was uninstalled). In
+the dialog a refused entry is greyed with the reason below the drop-down, and
+Open stays off when it is the account's only harness. A restored pane, one
+from `--open` and a restart do not start omp: the pane's shell prints the
+reason and the pane shows exited. Restart checks again.
+
+The check runs `PI_CODING_AGENT_DIR=<OmpDir> omp usage accounts --json`, which
+lists omp's logins (`{"accounts": [{"provider", "identityKey", "orgName"}]}`)
+from its own store, with no request, in about half a second. It runs when the
+dialog opens and before an omp pane starts; panes restored together share one
+run per `OmpDir`. A layout without omp panes never runs it.
+
+The only login problem outside the dialog: a set `OmpLogin` that differs from
+the account's Claude login, which wins. The usage block shows "OmpLogin
+ignored" on that account, with both logins in the tooltip and no email in the
+row itself, checked again with every refresh (30 seconds), and omp warns once
+when such a pane starts.
 
 A chat that waits out a limit is sent again in full too: the cache lasts at
 most an hour. So once the login has used `[Omp] HandoffAt` percent (90 by
@@ -125,8 +171,19 @@ pane's event file as the hook:
 | `session_start`, `session_switch`, `session_branch`, `before_agent_start`, `before_provider_request` | (binds the session to the account's login, see "Logins") |
 
 The extension gets the account from Konvoy in the environment:
-`KONVOY_ACCOUNT_DIR`, `KONVOY_ACCOUNT_NAME`, `KONVOY_OMP_HANDOFF_AT` and
-`KONVOY_OMP_HANDOFF_MIN_TOKENS`.
+`KONVOY_ACCOUNT_DIR` (empty for an omp-only account), `KONVOY_ACCOUNT_NAME`,
+`KONVOY_ACCOUNT_KEY`, `KONVOY_OMP_LOGIN`, `KONVOY_OMP_HANDOFF_AT` and
+`KONVOY_OMP_HANDOFF_MIN_TOKENS`. It takes the login in Konvoy's order, Claude
+login first, and restricts each session to the one stored login that matches.
+Should none or several match after all, it restricts the session to no Claude
+login at all and says so once.
+
+After each turn and every 5 minutes it writes the bound login's 5 hour and 7
+day windows and saved resets as the pane's usage report (see "Usage block"),
+only when they changed. It reads them through omp's usage cache, which keeps
+each login's report for 5 minutes for all omp processes, and never asks for
+fresh ones, so omp fetches no more often than its status line already makes
+it.
 
 omp binds an extension to each of its subagents too; only the main session
 counts, and a dialog only when the session has the terminal UI. After a `Stop`
@@ -287,9 +344,14 @@ Copy, paste and search come from the embedded Konsole terminal.
   from the end of the chat file. An omp chat's title is the one omp keeps in
   the first line of the session file, else its newest `title_change`, else
   its last prompt. Chats already open in a pane are listed but greyed out.
-* **Harness**: a drop-down at the bottom, Claude Code or omp, for whichever
-  account is chosen. The config's `Harness` is selected first. A program greys
-  it out with the folder and the conversation.
+* **Harness**: a drop-down at the bottom with the harnesses the chosen account
+  offers, the first that works selected (see "Harnesses"). An account with one
+  harness shows that single entry, greyed out. omp's logins are read in the
+  background when the dialog opens; until they are in, an omp choice says
+  "Checking omp's logins…" and Open waits. The result only changes a
+  drop-down the user has not touched: a choice made by hand stays. A refused
+  entry is greyed with the reason below. A program greys the drop-down out
+  with the folder and the conversation.
 
 ## States
 
@@ -381,7 +443,9 @@ id.
 ### Hooks setup
 
 This is for Claude Code. omp needs no setup: Konvoy passes its extension on
-omp's command line (see "Harnesses").
+omp's command line (see "Harnesses"). The three commands skip omp-only
+accounts with a note, and with no Claude Code account at all they end
+successfully with nothing to do.
 
 `konvoy --install-hooks` appends Konvoy's entries to every account's Claude
 Code `settings.json` (symlinked files once) and shows what it adds first. It
@@ -435,7 +499,7 @@ row says from when the numbers are.
 * A small helper, `konvoy-usage` (Python, standard library only), collects
   the numbers and writes them to `$XDG_RUNTIME_DIR/konvoy/usage.json`. **It
   sends no requests, and neither does the window.** Every number comes from
-  Claude Code itself.
+  Claude Code or omp itself.
 * Konvoy starts it and stops it again, so it runs only while Konvoy shows the
   numbers.
 * **Status line handoff.** Claude Code hands its status line the current 5
@@ -471,8 +535,24 @@ row says from when the numbers are.
   for that account. The window shows `"resets": {"available": N,
   "expires_at": EPOCH}` as "★ 1 reset · expires 22 Oct 18:00".
 * The header says when the file itself has stopped updating.
-* omp panes report no numbers; an account's bars come from its Claude Code
-  panes.
+* **omp panes.** Konvoy's omp extension writes the same report for the
+  login its pane is bound to, with the account's key in place of the config
+  dir, and the saved resets omp knows (their count and when the first
+  expires, from omp's `resetCredits`):
+
+  ```
+  {"account": "B",
+   "five_hour": {"percent": 32.1, "resets_at": 1791945000},
+   "seven_day": {"percent": 68, "resets_at": 1792393200},
+   "resets": {"available": 1, "expires_at": 1793000000}}
+  ```
+
+  The helper matches a report by its account key first, else by its config
+  dir: Claude Code's reports know only `CLAUDE_CONFIG_DIR` and must keep
+  following `/switch`. The newest report of an account wins, and the extra
+  command's resets win over omp's. An omp-only account has no config dir, so
+  Konvoy passes it as `--account KEY=`: no saved numbers, no extra command,
+  only its omp panes.
 
 ## Closing and restoring
 

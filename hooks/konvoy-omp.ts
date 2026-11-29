@@ -1,7 +1,7 @@
 /**
  * Konvoy's extension for omp. Konvoy adds `--extension <this file>` to an omp pane's
  * command. Outside a Konvoy pane (KONVOY_PANE unset), or when Konvoy is gone, it does
- * nothing. It does three things:
+ * nothing. It does four things:
  *
  * 1. Events. It tells Konvoy what the session is doing, as Konvoy's hook does for
  *    Claude Code; omp runs no Claude Code hooks. It appends one line per event to the
@@ -11,10 +11,13 @@
  *    restart and restore), what a dialog waits for, and when the turn and the
  *    background jobs it left are over.
  *
- * 2. Binding. The session may only use the Claude login of the pane's account
- *    (KONVOY_ACCOUNT_DIR), as a Claude Code pane does: omp's ranking never moves it to
+ * 2. Binding. The session may only use the login of the pane's account, as a Claude
+ *    Code pane does: the Claude login in the account's config dir (KONVOY_ACCOUNT_DIR),
+ *    else the account's OmpLogin (KONVOY_OMP_LOGIN). omp's ranking never moves it to
  *    another login, not even when this one hits its limit. omp may still spend a saved
- *    reset on this login, as its claudeResets settings allow.
+ *    reset on this login, as its claudeResets settings allow. Konvoy starts omp only
+ *    once it has found that login in omp; should it be missing anyway, the session can
+ *    reach no Claude login at all.
  *
  * 3. Handoff. A prompt cache belongs to one login and lasts at most an hour, so a long
  *    chat that waits out a limit, or moves to another account, is sent again in full.
@@ -23,6 +26,14 @@
  *    extension runs omp's handoff compaction after the turn, while the login still
  *    serves and its cache is warm. What is sent again later is the handoff document
  *    and the latest messages.
+ *
+ * 4. Usage. After each turn and every 5 minutes it writes the login's 5 hour and 7 day
+ *    windows and saved resets as the pane's report for Konvoy's usage helper, as
+ *    konvoy-statusline does for Claude Code, under the account's key
+ *    (KONVOY_ACCOUNT_KEY). The numbers are the ones omp has: its usage reports are
+ *    cached per login for 5 minutes, shared by all omp processes, and the extension
+ *    never asks for fresh ones, so omp fetches no more often than its status line
+ *    already makes it.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -36,6 +47,7 @@ const JOB_KINDS: Record<string, string> = { bash: "shell", task: "subagent" };
 // counts as done: a finished job often resumes the session right away.
 const QUIET_MS = 4000;
 const POLL_MS = 2000;
+const USAGE_EVERY_MS = 5 * 60_000;
 
 // omp's provider id for Claude, and the windows of a Claude login that block it.
 const PROVIDER = "anthropic";
@@ -47,6 +59,28 @@ export interface Login {
 	email: string;
 	org: string;
 	accountId: string;
+}
+
+// The same login: the same email, and the same organization where both name one.
+export function sameLogin(a: Login, b: Login): boolean {
+	return a.email === b.email && (!a.org || !b.org || a.org === b.org);
+}
+
+// An OmpLogin: an email, or <email>|org:<id>, with or without omp's "email:" in front, as
+// Konvoy reads it. Organization names are not taken.
+export function parseOmpLogin(text: string | undefined): Login | undefined {
+	let rest = (text ?? "").trim();
+	if (rest.toLowerCase().startsWith("email:")) rest = rest.slice(6);
+	const [email = "", ...more] = rest.split("|");
+	const login: Login = { email: lower(email), org: "", accountId: "" };
+	if (!login.email.includes("@") || /\s/.test(login.email)) return undefined;
+	for (const part of more) {
+		const value = part.trim();
+		if (!value.toLowerCase().startsWith("org:") || login.org) return undefined;
+		login.org = lower(value.slice(4));
+		if (!login.org) return undefined;
+	}
+	return login;
 }
 
 // The account's Claude Code login. Claude Code keeps it in <config dir>/.claude.json,
@@ -88,6 +122,10 @@ interface Report {
 	provider: string;
 	metadata?: Record<string, unknown>;
 	limits: { id: string; amount: Amount; window?: { label?: string; resetsAt?: number } }[];
+	resetCredits?: {
+		availableCount?: number;
+		credits?: { expiresAt?: string; remainingCount?: number; status?: string }[];
+	};
 }
 
 // A login's usage report, matched as omp matches them: the org, then the account id,
@@ -112,6 +150,30 @@ export function windowPastMark(report: Report | undefined, mark: number): { key:
 		}
 	}
 	return undefined;
+}
+
+// One window of a report as Konvoy's usage helper takes it: percent used, and the reset
+// in epoch seconds.
+export function windowFigures(report: Report, id: string): { percent: number; resets_at: number | null } | null {
+	const limit = report.limits.find(entry => entry.id === id);
+	const used = usedFraction(limit?.amount);
+	if (used === undefined) return null;
+	const resetsAt = limit?.window?.resetsAt;
+	return { percent: Math.round(used * 1000) / 10, resets_at: typeof resetsAt === "number" ? Math.round(resetsAt / 1000) : null };
+}
+
+// The login's saved resets: how many it has banked, and when the first of them expires,
+// as omp's usage display counts them.
+export function savedResets(report: Report, now = Date.now()): { available: number; expires_at: number | null } | undefined {
+	const credits = report.resetCredits;
+	if (typeof credits?.availableCount !== "number") return undefined;
+	let soonest: number | undefined;
+	for (const credit of credits.credits ?? []) {
+		if (!credit.expiresAt || credit.remainingCount === 0 || credit.status === "redeemed") continue;
+		const at = Date.parse(credit.expiresAt);
+		if (Number.isFinite(at) && at > now && (soonest === undefined || at < soonest)) soonest = at;
+	}
+	return { available: Math.max(0, Math.trunc(credits.availableCount)), expires_at: soonest === undefined ? null : Math.round(soonest / 1000) };
 }
 
 export default function konvoy(pi: ExtensionAPI): void {
@@ -185,48 +247,116 @@ export default function konvoy(pi: ExtensionAPI): void {
 
 	const accountName = process.env.KONVOY_ACCOUNT_NAME || "this pane's account";
 	const accountDir = process.env.KONVOY_ACCOUNT_DIR;
-	const login = accountDir ? accountLogin(accountDir) : undefined;
+	// Konvoy sets these for every omp pane; the config dir stays empty for an account
+	// that runs omp only.
+	const fromKonvoy = accountDir !== undefined || process.env.KONVOY_ACCOUNT_KEY !== undefined;
+	// Konvoy's order: the Claude login decides, OmpLogin counts only without one.
+	const claudeLogin = accountDir ? accountLogin(accountDir) : undefined;
+	const configured = parseOmpLogin(process.env.KONVOY_OMP_LOGIN);
+	const wanted = claudeLogin ?? configured;
+	const ompLoginIgnored = Boolean(process.env.KONVOY_OMP_LOGIN?.trim()) && claudeLogin !== undefined && !(configured && sameLogin(configured, claudeLogin));
+	// The stored login the sessions are bound to, once found.
+	let login: Login | undefined;
 	const bound = new Set<string>();
-	let warned = false;
-	const warnOnce = (ctx: ExtensionContext, message: string): void => {
-		if (warned || !ctx.hasUI) return;
-		warned = true;
+	const warned = new Set<string>();
+	const warnOnce = (ctx: ExtensionContext, what: string, message: string): void => {
+		if (warned.has(what) || !ctx.hasUI) return;
+		warned.add(what);
 		ctx.ui.notify(`Konvoy: ${message}`, "warning");
 	};
 
 	// omp's identity key for the login, email:<address>|org:<id>, taken from the stored
-	// login so it matches exactly. Without one the session can use no Claude login.
-	const identityKey = (ctx: ExtensionContext, found: Login): string => {
-		const stored = ctx.modelRegistry.authStorage.credentials
-			.list(PROVIDER)
-			.find(
-				row =>
-					row.credential.type === "oauth" &&
-					lower(row.credential.email) === found.email &&
-					lower(row.credential.orgId) === found.org,
+	// login so it matches exactly. Exactly one stored login must match; an OmpLogin of an
+	// email alone may match several organizations.
+	const resolve = (ctx: ExtensionContext): { key: string; login: Login } | undefined => {
+		if (!wanted) {
+			warnOnce(ctx, "none", `${accountName} has no Claude login in its config dir and no OmpLogin, so this pane can reach no Claude login.`);
+			return undefined;
+		}
+		const rows = ctx.modelRegistry.authStorage.credentials.list(PROVIDER).filter(row => {
+			const credential = row.credential;
+			return credential.type === "oauth" && sameLogin(wanted, { email: lower(credential.email), org: lower(credential.orgId), accountId: "" });
+		});
+		if (rows.length !== 1) {
+			warnOnce(
+				ctx,
+				"missing",
+				rows.length === 0
+					? `omp has no login for ${accountName}. Log in to it with /login, or this pane cannot reach Claude.`
+					: `the OmpLogin of ${accountName} is an email with several organizations in omp. Add |org:<id> to it (konvoy --omp-logins prints the lines); until then this pane can reach no Claude login.`,
 			);
-		if (!stored) warnOnce(ctx, `omp has no login for ${accountName}. Log in to it with /login, or this pane cannot reach Claude.`);
-		const org = stored?.credential.type === "oauth" ? stored.credential.orgId?.trim() : undefined;
-		return `email:${found.email}|org:${org || found.org}`;
+			return undefined;
+		}
+		const credential = rows[0].credential;
+		const stored = credential.type === "oauth" ? credential : undefined;
+		const org = stored?.orgId?.trim() || wanted.org;
+		return {
+			key: `email:${wanted.email}|org:${org}`,
+			login: { email: wanted.email, org: lower(org), accountId: wanted.accountId || lower(stored?.accountId) },
+		};
 	};
 
 	// Each session restricts itself once, before its first request: the main session
 	// when it starts or switches, a subagent (which inherits no restriction) when its
-	// first run or request begins. Side requests use the main session's id.
+	// first run or request begins. Side requests use the main session's id. A login
+	// that cannot be found leaves the session no Claude login at all.
 	const bind = (ctx: ExtensionContext): void => {
-		if (!accountDir) return;
-		if (!login) {
-			warnOnce(ctx, `no Claude login found for ${accountName} in ${accountDir}; this omp pane may use any login.`);
-			return;
+		if (!fromKonvoy) return;
+		if (ompLoginIgnored) {
+			warnOnce(ctx, "ignored", `the OmpLogin of ${accountName} differs from its Claude login and is ignored: this pane uses the Claude login.`);
 		}
 		const id = ctx.sessionManager.getSessionId();
 		if (!id || bound.has(id)) return;
+		const found = resolve(ctx);
+		if (found) login = found.login;
 		try {
-			ctx.modelRegistry.authStorage.sessions.restrict(PROVIDER, id, [identityKey(ctx, login)]);
+			ctx.modelRegistry.authStorage.sessions.restrict(PROVIDER, id, found ? [found.key] : []);
 			bound.add(id);
 		} catch (error) {
 			pi.logger.warn("Konvoy: binding the session to its login failed", { error: String(error) });
 		}
+	};
+
+	// ------------------------------------------------------------------ usage
+
+	const accountKey = process.env.KONVOY_ACCOUNT_KEY;
+	const reportDir = path.join(runtime, "konvoy", "statusline");
+	const reportFile = path.join(reportDir, `${pane}.json`);
+	// The session to ask; the latest of the pane's own.
+	let usageCtx: ExtensionContext | undefined;
+	let usageTimer: ReturnType<typeof setInterval> | undefined;
+
+	// Written only when the numbers changed, and only while Konvoy runs (it creates the
+	// folder and removes the file when the pane closes).
+	const reportUsage = async (ctx: ExtensionContext): Promise<void> => {
+		if (!accountKey || !login || !fs.existsSync(reportDir)) return;
+		const reports = await ctx.modelRegistry.authStorage.usage.reports({ provider: PROVIDER });
+		const report = loginReport(reports as Report[] | null, login);
+		if (!report) return;
+		const doc = {
+			account: accountKey,
+			five_hour: windowFigures(report, "anthropic:5h"),
+			seven_day: windowFigures(report, "anthropic:7d"),
+			resets: savedResets(report),
+		};
+		if (!doc.five_hour && !doc.seven_day) return;
+		const text = JSON.stringify(doc);
+		try {
+			if (fs.readFileSync(reportFile, "utf8") === text) return;
+		} catch {
+			// Not written yet.
+		}
+		const temp = path.join(reportDir, `.report.${pane}.${process.pid}`);
+		fs.writeFileSync(temp, text);
+		fs.renameSync(temp, reportFile);
+	};
+	const reportUsageLater = (ctx: ExtensionContext): void => {
+		usageCtx = ctx;
+		if (usageTimer) return;
+		usageTimer = setInterval(() => {
+			if (usageCtx) void reportUsage(usageCtx).catch(() => {});
+		}, USAGE_EVERY_MS);
+		usageTimer.unref?.();
 	};
 
 	// ------------------------------------------------------------------ handoff
@@ -267,6 +397,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 		bind(ctx);
 		if (!ownSession(ctx)) return;
 		stopWatching();
+		reportUsageLater(ctx);
 		write(ctx, "SessionStart");
 	};
 	pi.on("session_start", started);
@@ -318,12 +449,15 @@ export default function konvoy(pi: ExtensionAPI): void {
 			const jobs = runningJobs(ctx).join(",");
 			write(ctx, "Stop", "", jobs);
 			if (jobs) watchJobs(ctx, jobs);
+			await reportUsage(ctx).catch(error => pi.logger.warn("Konvoy: the usage report failed", { error: String(error) }));
 		})();
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
 		if (!ownSession(ctx)) return;
 		stopWatching();
+		if (usageTimer) clearInterval(usageTimer);
+		usageTimer = undefined;
 		write(ctx, "SessionEnd");
 	});
 }

@@ -1,0 +1,495 @@
+#include "omplogins.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QTimer>
+
+namespace
+{
+const QString provider = QStringLiteral("anthropic");
+const QString pathMarker = QStringLiteral("@@konvoy-path@@");
+constexpr int shellTimeoutMs = 5000;
+constexpr int checkTimeoutMs = 15000;
+
+QString lower(const QString &text)
+{
+    return text.trimmed().toLower();
+}
+
+// "email:<email>|org:<id>" or the same without "email:", as omp's identity key and an
+// OmpLogin line write it. Anything else after the email (an organization's name) fails.
+std::optional<Login> parseKey(const QString &text)
+{
+    QString rest = text.trimmed();
+    if (rest.startsWith(QLatin1String("email:"), Qt::CaseInsensitive)) {
+        rest = rest.mid(6);
+    }
+    const QStringList parts = rest.split(QLatin1Char('|'));
+    Login login;
+    login.email = lower(parts.first());
+    if (!login.email.contains(QLatin1Char('@')) || login.email.contains(QLatin1Char(' '))) {
+        return std::nullopt;
+    }
+    for (qsizetype i = 1; i < parts.size(); ++i) {
+        const QString part = parts.at(i).trimmed();
+        if (!part.startsWith(QLatin1String("org:"), Qt::CaseInsensitive) || !login.org.isEmpty()) {
+            return std::nullopt;
+        }
+        login.org = lower(part.mid(4));
+        if (login.org.isEmpty()) {
+            return std::nullopt;
+        }
+    }
+    return login;
+}
+
+// .claude.json is big and Claude Code rewrites it often; it is parsed again only when
+// it changed.
+struct CachedLogin {
+    QDateTime modified;
+    qint64 size = -1;
+    std::optional<Login> login;
+};
+
+std::optional<Login> loginFromFile(const QString &path)
+{
+    static QHash<QString, CachedLogin> cache;
+    const QFileInfo info(path);
+    if (!info.exists()) {
+        cache.remove(path);
+        return std::nullopt;
+    }
+    CachedLogin &entry = cache[path];
+    if (entry.modified == info.lastModified() && entry.size == info.size()) {
+        return entry.login;
+    }
+    entry.modified = info.lastModified();
+    entry.size = info.size();
+    entry.login.reset();
+    QFile f(path);
+    if (f.open(QIODevice::ReadOnly)) {
+        const QJsonObject account = QJsonDocument::fromJson(f.readAll()).object().value(QLatin1String("oauthAccount")).toObject();
+        Login login;
+        login.email = lower(account.value(QLatin1String("emailAddress")).toString());
+        login.org = lower(account.value(QLatin1String("organizationUuid")).toString());
+        login.orgName = account.value(QLatin1String("organizationName")).toString();
+        if (login.isValid() && !login.org.isEmpty()) {
+            entry.login = login;
+        }
+    }
+    return entry.login;
+}
+
+// ------------------------------------------------------------------ shell PATH
+
+struct ShellPath {
+    QString shell;
+    QProcess *process = nullptr;
+    bool known = false;
+    QStringList path;
+    QString omp;
+};
+
+ShellPath &shellPath()
+{
+    static ShellPath state;
+    return state;
+}
+
+QStringList ownPath()
+{
+    return qEnvironmentVariable("PATH").split(QLatin1Char(':'), Qt::SkipEmptyParts);
+}
+
+void startShell()
+{
+    ShellPath &s = shellPath();
+    if (s.process || s.known) {
+        return;
+    }
+    if (s.shell.isEmpty()) {
+        s.shell = qEnvironmentVariable("SHELL", QStringLiteral("/bin/sh"));
+    }
+    s.process = new QProcess(QCoreApplication::instance());
+    s.process->setProgram(s.shell);
+    // As the panes start it: interactive, so it reads the files that set PATH.
+    s.process->setArguments({QStringLiteral("-i"), QStringLiteral("-c"), QStringLiteral("printf '\\n%1%s\\n' \"$PATH\"").arg(pathMarker)});
+    s.process->setStandardInputFile(QProcess::nullDevice());
+    s.process->setStandardErrorFile(QProcess::nullDevice());
+    s.process->start();
+}
+
+const ShellPath &resolved()
+{
+    ShellPath &s = shellPath();
+    if (s.known) {
+        return s;
+    }
+    // omp where Konvoy finds it itself needs no shell.
+    s.omp = QStandardPaths::findExecutable(QStringLiteral("omp"));
+    if (!s.omp.isEmpty()) {
+        s.path = ownPath();
+        s.known = true;
+        return s;
+    }
+    startShell();
+    s.process->waitForFinished(shellTimeoutMs);
+    const QString out = QString::fromLocal8Bit(s.process->readAllStandardOutput());
+    if (s.process->state() != QProcess::NotRunning) {
+        s.process->kill();
+        s.process->waitForFinished(500);
+    }
+    s.process->deleteLater();
+    s.process = nullptr;
+    // Lines from the shell's start files may come first; the marked one is the PATH.
+    const qsizetype at = out.lastIndexOf(pathMarker);
+    s.path = at < 0 ? QStringList() : out.mid(at + pathMarker.size()).section(QLatin1Char('\n'), 0, 0).split(QLatin1Char(':'), Qt::SkipEmptyParts);
+    if (s.path.isEmpty()) {
+        qWarning("konvoy: could not read the PATH of %s; looking for omp in Konvoy's own PATH only", qPrintable(s.shell));
+        s.path = ownPath();
+    }
+    s.omp = QStandardPaths::findExecutable(QStringLiteral("omp"), s.path);
+    s.known = true;
+    return s;
+}
+}
+
+// ---------------------------------------------------------------- Login
+
+QString Login::key() const
+{
+    return QStringLiteral("email:") + ompLoginText();
+}
+
+QString Login::ompLoginText() const
+{
+    return org.isEmpty() ? email : email + QStringLiteral("|org:") + org;
+}
+
+bool Login::matches(const Login &other) const
+{
+    return email == other.email && (org.isEmpty() || other.org.isEmpty() || org == other.org);
+}
+
+namespace Logins
+{
+std::optional<Login> claude(const Account &account)
+{
+    if (account.program || account.configDir.isEmpty()) {
+        return std::nullopt;
+    }
+    // Claude Code keeps it in the config dir, or next to it for the default ~/.claude.
+    QStringList files{account.configDir + QStringLiteral("/.claude.json")};
+    if (QDir(account.configDir) == QDir(QDir::homePath() + QStringLiteral("/.claude"))) {
+        files.append(QDir::homePath() + QStringLiteral("/.claude.json"));
+    }
+    for (const QString &file : std::as_const(files)) {
+        if (const std::optional<Login> login = loginFromFile(file)) {
+            return login;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<Login> parse(const QString &ompLogin)
+{
+    return ompLogin.trimmed().isEmpty() ? std::nullopt : parseKey(ompLogin);
+}
+
+std::optional<Login> named(const Account &account)
+{
+    if (const std::optional<Login> login = claude(account)) {
+        return login;
+    }
+    return parse(account.ompLogin);
+}
+
+bool ompLoginIgnored(const Account &account)
+{
+    if (account.program || account.ompLogin.trimmed().isEmpty()) {
+        return false;
+    }
+    const std::optional<Login> login = claude(account);
+    if (!login) {
+        return false;
+    }
+    const std::optional<Login> set = parse(account.ompLogin);
+    return !set || !set->matches(*login);
+}
+}
+
+// ---------------------------------------------------------------- Omp
+
+namespace Omp
+{
+void prefetch(const QString &shell)
+{
+    ShellPath &s = shellPath();
+    if (s.known || s.process) {
+        return;
+    }
+    s.shell = shell;
+    if (!QStandardPaths::findExecutable(QStringLiteral("omp")).isEmpty()) {
+        resolved(); // found without the shell
+        return;
+    }
+    startShell();
+}
+
+QString executable()
+{
+    return resolved().omp;
+}
+
+bool installed()
+{
+    return !executable().isEmpty();
+}
+
+QProcessEnvironment environment()
+{
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("PATH"), resolved().path.join(QLatin1Char(':')));
+    return env;
+}
+}
+
+// ---------------------------------------------------------------- OmpLoginCheck
+
+OmpLoginCheck::OmpLoginCheck(QObject *parent)
+    : QObject(parent)
+{
+}
+
+OmpLoginCheck *OmpLoginCheck::instance()
+{
+    static OmpLoginCheck *check = new OmpLoginCheck(QCoreApplication::instance());
+    return check;
+}
+
+const OmpLogins *OmpLoginCheck::result(const QString &ompDir) const
+{
+    const auto it = m_results.constFind(ompDir);
+    return it == m_results.constEnd() ? nullptr : &it.value();
+}
+
+const OmpLogins *OmpLoginCheck::request(const QString &ompDir, qint64 maxAgeMs)
+{
+    const OmpLogins *last = result(ompDir);
+    if (last && QDateTime::currentMSecsSinceEpoch() - last->at < maxAgeMs) {
+        return last;
+    }
+    if (!Omp::installed()) {
+        OmpLogins none;
+        none.error = QStringLiteral("omp not found");
+        none.at = QDateTime::currentMSecsSinceEpoch();
+        m_results.insert(ompDir, none);
+        return result(ompDir);
+    }
+    if (!m_running.contains(ompDir)) {
+        start(ompDir);
+    }
+    return nullptr;
+}
+
+const OmpLogins *OmpLoginCheck::wait(const QString &ompDir, qint64 maxAgeMs)
+{
+    if (const OmpLogins *done = request(ompDir, maxAgeMs)) {
+        return done;
+    }
+    // finished() comes out of waitForFinished, and take() stores the result.
+    if (QProcess *process = m_running.value(ompDir)) {
+        process->waitForFinished(checkTimeoutMs);
+        if (m_running.value(ompDir) == process) {
+            process->kill();
+            process->waitForFinished(500);
+        }
+    }
+    return result(ompDir);
+}
+
+void OmpLoginCheck::start(const QString &ompDir)
+{
+    auto *process = new QProcess(this);
+    QProcessEnvironment env = Omp::environment();
+    env.insert(QStringLiteral("PI_CODING_AGENT_DIR"), ompDir);
+    process->setProcessEnvironment(env);
+    process->setProgram(Omp::executable());
+    process->setArguments({QStringLiteral("usage"), QStringLiteral("accounts"), QStringLiteral("--json")});
+    process->setStandardInputFile(QProcess::nullDevice());
+    m_running.insert(ompDir, process);
+    connect(process, &QProcess::finished, this, [this, ompDir, process] {
+        take(ompDir, process);
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, ompDir, process](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            take(ompDir, process);
+        }
+    });
+    // A hanging omp must not keep the dialog waiting.
+    QTimer::singleShot(checkTimeoutMs, process, [process] {
+        if (process->state() != QProcess::NotRunning) {
+            process->kill();
+        }
+    });
+    process->start();
+}
+
+void OmpLoginCheck::take(const QString &ompDir, QProcess *process)
+{
+    if (m_running.value(ompDir) != process) {
+        return; // reported already
+    }
+    m_running.remove(ompDir);
+    process->deleteLater();
+
+    OmpLogins out;
+    out.at = QDateTime::currentMSecsSinceEpoch();
+    const QJsonObject doc = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+    if (process->error() == QProcess::FailedToStart) {
+        out.error = QStringLiteral("omp could not be started: %1").arg(process->errorString());
+    } else if (process->exitStatus() != QProcess::NormalExit || process->exitCode() != 0 || !doc.value(QLatin1String("accounts")).isArray()) {
+        const QString err = QString::fromLocal8Bit(process->readAllStandardError()).trimmed().section(QLatin1Char('\n'), -1);
+        out.error = process->exitStatus() != QProcess::NormalExit ? QStringLiteral("omp usage accounts did not finish")
+                                                                  : QStringLiteral("omp usage accounts failed: %1").arg(err.isEmpty() ? QStringLiteral("no list") : err);
+    } else {
+        out.ok = true;
+        for (const QJsonValue &value : doc.value(QLatin1String("accounts")).toArray()) {
+            const QJsonObject row = value.toObject();
+            if (row.value(QLatin1String("provider")).toString() != provider) {
+                continue;
+            }
+            if (std::optional<Login> login = parseKey(row.value(QLatin1String("identityKey")).toString())) {
+                login->orgName = row.value(QLatin1String("orgName")).toString();
+                out.logins.append(*login);
+            }
+        }
+    }
+    m_results.insert(ompDir, out);
+    Q_EMIT finished(ompDir);
+}
+
+// ---------------------------------------------------------------- Harnesses
+
+namespace Harnesses
+{
+bool offered(const Account &account, Harness harness)
+{
+    if (account.program) {
+        return false;
+    }
+    if (harness == Harness::Claude) {
+        return !account.ompOnly();
+    }
+    return account.ompOnly() || Omp::installed();
+}
+
+QList<Harness> offered(const Account &account)
+{
+    QList<Harness> out;
+    for (const Harness harness : {Harness::Claude, Harness::Omp}) {
+        if (offered(account, harness)) {
+            out.append(harness);
+        }
+    }
+    return out;
+}
+
+QList<Harness> order(const Config &config, const Account &account)
+{
+    QList<Harness> out;
+    for (const std::optional<Harness> &harness : {account.harness, std::optional<Harness>(config.defaultHarness())}) {
+        if (harness && !out.contains(*harness)) {
+            out.append(*harness);
+        }
+    }
+    for (const Harness harness : {Harness::Claude, Harness::Omp}) {
+        if (!out.contains(harness)) {
+            out.append(harness);
+        }
+    }
+    return out;
+}
+
+HarnessCheck check(const Account &account, Harness harness, const OmpLogins *ompLogins)
+{
+    HarnessCheck out;
+    if (account.program) {
+        return out;
+    }
+    const auto refuse = [&out](const QString &reason, const QString &detail = QString()) {
+        out.state = HarnessCheck::State::Refused;
+        out.reason = reason;
+        out.detail = detail;
+        return out;
+    };
+    if (harness == Harness::Claude) {
+        return account.ompOnly() ? refuse(QStringLiteral("%1 runs omp only: it has an OmpLogin but no ConfigDir or Command.").arg(account.name)) : out;
+    }
+    if (!Omp::installed()) {
+        return refuse(QStringLiteral("omp not found."),
+                      QStringLiteral("Konvoy looks for omp in the PATH of your shell, %1, as the panes run it.").arg(Config::collapseHome(shellPath().shell)));
+    }
+    const std::optional<Login> claude = Logins::claude(account);
+    std::optional<Login> wanted = claude;
+    if (!wanted && !account.ompLogin.trimmed().isEmpty()) {
+        wanted = Logins::parse(account.ompLogin);
+        if (!wanted) {
+            return refuse(QStringLiteral("OmpLogin is neither an email nor <email>|org:<id>."),
+                          QStringLiteral("konvoy --omp-logins prints a ready OmpLogin line for each of omp's logins."));
+        }
+    }
+    if (!wanted) {
+        return refuse(QStringLiteral("No login to bind omp to. Log in with this account's Claude Code, or set OmpLogin."),
+                      QStringLiteral("konvoy --omp-logins prints a ready OmpLogin line for each of omp's logins."));
+    }
+    if (!ompLogins) {
+        out.state = HarnessCheck::State::Pending;
+        out.reason = QStringLiteral("Checking omp's logins…");
+        return out;
+    }
+    const QString where = Config::collapseHome(account.ompDir);
+    if (!ompLogins->ok) {
+        return refuse(QStringLiteral("omp's logins could not be read."), QStringLiteral("%1 (%2)").arg(ompLogins->error, where));
+    }
+    QList<Login> found;
+    for (const Login &login : ompLogins->logins) {
+        if (wanted->matches(login)) {
+            found.append(login);
+        }
+    }
+    const QString source = claude ? QStringLiteral("the Claude login of %1").arg(account.name) : QStringLiteral("OmpLogin");
+    if (found.isEmpty()) {
+        return refuse(QStringLiteral("omp has no login for %1. Log in to it with /login in omp.").arg(source),
+                      QStringLiteral("Looked for %1 in %2.").arg(wanted->key(), where));
+    }
+    if (found.size() > 1) {
+        QStringList orgs;
+        for (const Login &login : std::as_const(found)) {
+            orgs.append(QStringLiteral("%1: %2").arg(login.orgName.isEmpty() ? QStringLiteral("(no name)") : login.orgName, login.ompLoginText()));
+        }
+        return refuse(QStringLiteral("OmpLogin's email has several organizations in omp. Add |org:<id> to OmpLogin."),
+                      QStringLiteral("In %1:\n%2\nkonvoy --omp-logins prints the lines.").arg(where, orgs.join(QLatin1Char('\n'))));
+    }
+    out.detail = QStringLiteral("Bound to %1%2").arg(found.first().key(), found.first().orgName.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(found.first().orgName));
+    return out;
+}
+
+Harness preferred(const Config &config, const Account &account, const OmpLogins *ompLogins)
+{
+    for (const Harness harness : order(config, account)) {
+        if (check(account, harness, ompLogins).state != HarnessCheck::State::Refused) {
+            return harness;
+        }
+    }
+    const QList<Harness> list = offered(account);
+    return list.isEmpty() ? Harness::Claude : list.first();
+}
+}

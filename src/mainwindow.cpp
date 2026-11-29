@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "newpanedialog.h"
+#include "omplogins.h"
 #include "pane.h"
 #include "panegrid.h"
 #include "shortcuts.h"
@@ -261,7 +262,25 @@ Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, con
     if (!account->program) {
         m_config->addRecentFolder(dir);
     }
-    auto *pane = new Pane(m_config, *account, harness.value_or(m_config->defaultHarness()), dir, resumeSession, m_grid);
+    if (!harness && !account->program) {
+        // --open: the first harness that works for the account, as the dialog picks it.
+        // omp's logins are read for it, which takes about half a second.
+        for (const Harness h : Harnesses::order(*m_config, *account)) {
+            HarnessCheck check = Harnesses::check(*account, h, nullptr);
+            if (check.state == HarnessCheck::State::Pending) {
+                check = Harnesses::check(*account, h, OmpLoginCheck::instance()->wait(account->ompDir, 10000));
+            }
+            if (check.works()) {
+                harness = h;
+                break;
+            }
+        }
+        // None works: the first offered one says why in the pane.
+        if (!harness) {
+            harness = Harnesses::preferred(*m_config, *account, OmpLoginCheck::instance()->result(account->ompDir));
+        }
+    }
+    auto *pane = new Pane(m_config, *account, harness.value_or(Harness::Claude), dir, resumeSession, m_grid);
     adoptPane(pane);
     return pane;
 }

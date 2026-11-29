@@ -4,14 +4,21 @@
   konvoy-usage --output FILE --account KEY=CONFIG_DIR [--account ...] [--keep FILE]
                [--extra-command CMD] [--extra-interval 900] [--once]
 
-It sends no requests. Every number comes from Claude Code itself.
+CONFIG_DIR stays empty (KEY=) for an account that runs omp only.
+
+It sends no requests. Every number comes from Claude Code or omp itself.
 
 Claude Code hands its status line the 5 hour and 7 day limits after each
 request. A status line in a Konvoy pane writes them to statusline/<pane>.json
 next to the output file (konvoy-statusline does that), as {"config_dir": DIR,
 "five_hour": {"percent": P, "resets_at": EPOCH}, "seven_day": {...}}, rewritten
-only when they change. Konvoy removes the file when the pane closes, so while
-one exists for an account, its numbers are live.
+only when they change. Konvoy's omp extension writes the same for the login of
+an omp pane, with "account": KEY in place of the config dir and the saved
+resets omp knows as "resets": {"available": N, "expires_at": EPOCH}. A report
+with an account key counts for that account; one without counts for the
+account with its config dir, which follows a Claude Code /switch. The newest
+report wins. Konvoy removes the file when the pane closes, so while one exists
+for an account, its numbers are live.
 
 Without such a file the account shows the numbers Claude Code saved last in its
 own state file, or the last ones this helper had.
@@ -22,8 +29,9 @@ the numbers change, and starts from it when the output file is gone.
 
 The extra command, when given, runs every extra interval and prints JSON in the
 form {"accounts": {"<config dir>": {...}}}. Those fields land under "extra" for
-that account. Konvoy shows "resets": {"available": N, "expires_at": EPOCH}. The
-file keeps when it last ran, so a restart does not run it again early.
+that account. Konvoy shows "resets": {"available": N, "expires_at": EPOCH}, and
+the extra command's resets win over omp's. The file keeps when it last ran, so
+a restart does not run it again early.
 
 The helper ends when the process that started it ends.
 """
@@ -56,7 +64,10 @@ def read_json(path):
 
 
 def same_dir(a, b):
-    return os.path.normpath(os.path.expanduser(a)) == os.path.normpath(os.path.expanduser(b))
+    """Two config dirs, either one possibly missing (an omp-only account has none)."""
+    if not a or not b:
+        return not a and not b
+    return os.path.normpath(os.path.expanduser(str(a))) == os.path.normpath(os.path.expanduser(str(b)))
 
 
 def epoch(value):
@@ -86,12 +97,15 @@ def limits_from_cache(data):
 class Account:
     def __init__(self, key, config_dir):
         self.key = key
-        self.dir = Path(os.path.expanduser(config_dir))
+        # None for an account that runs omp only: no state file, no status line.
+        self.dir = Path(os.path.expanduser(config_dir)) if config_dir else None
         self.limits = None
         self.as_of = None
         self.source = None
         self.live = False
         self.extra = None
+        self.resets = None     # the saved resets an omp report brought
+        self.resets_at = 0     # when that report was written
         self.state_mtime = None
 
     def state_file(self):
@@ -107,6 +121,8 @@ class Account:
 
     def read_cache(self):
         """Claude Code's own saved numbers, when they are newer than ours."""
+        if self.dir is None:
+            return
         path = self.state_file()
         try:
             mtime = path.stat().st_mtime
@@ -132,11 +148,18 @@ class Account:
             if isinstance(win, dict) and isinstance(win.get("percent"), (int, float)):
                 limits[key] = {"percent": win["percent"], "resets_at": epoch(win.get("resets_at"))}
         if limits and mtime > (self.as_of or 0):
-            self.take(limits, mtime, "statusline")
+            self.take(limits, mtime, "omp" if report.get("account") else "statusline")
+        resets = report.get("resets")
+        if isinstance(resets, dict) and isinstance(resets.get("available"), int) and mtime >= self.resets_at:
+            self.resets = {"available": resets["available"], "expires_at": epoch(resets.get("expires_at"))}
+            self.resets_at = mtime
 
     def document(self):
-        return {"config_dir": str(self.dir), "live": self.live, "source": self.source, "as_of": self.as_of,
-                "limits": self.limits or {}, "extra": self.extra or {}}
+        doc = {"config_dir": str(self.dir) if self.dir else "", "live": self.live, "source": self.source, "as_of": self.as_of,
+               "limits": self.limits or {}, "extra": self.extra or {}}
+        if self.resets is not None:
+            doc["resets"] = self.resets
+        return doc
 
 
 def resume(output, keep, accounts):
@@ -146,9 +169,10 @@ def resume(output, keep, accounts):
     previous = doc.get("accounts") or {}
     for acc in accounts:
         old = previous.get(acc.key) or {}
-        if same_dir(old.get("config_dir") or "", acc.dir):
+        if same_dir(old.get("config_dir"), acc.dir):
             acc.limits, acc.as_of, acc.source = old.get("limits") or None, old.get("as_of"), old.get("source")
             acc.extra = old.get("extra") or None
+            acc.resets = old.get("resets") if isinstance(old.get("resets"), dict) else None
     extra_at = doc.get("extra_at")
     return extra_at if isinstance(extra_at, (int, float)) else None
 
@@ -166,8 +190,13 @@ def read_reports(folder, accounts):
             report = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
+        if not isinstance(report, dict):
+            continue
+        # The account key first (omp panes), else the config dir (Claude Code panes,
+        # whose account can change with /switch).
+        key = report.get("account")
         for acc in accounts:
-            if isinstance(report, dict) and same_dir(report.get("config_dir") or "", acc.dir):
+            if (acc.key == key) if key else (acc.dir is not None and same_dir(report.get("config_dir"), acc.dir)):
                 acc.take_report(report, mtime)
 
 
@@ -182,7 +211,7 @@ def run_extra(command, accounts):
         return log(f"extra command failed: {err}")
     for config_dir, fields in (data.get("accounts") or {}).items():
         for acc in accounts:
-            if same_dir(config_dir, acc.dir) and isinstance(fields, dict):
+            if acc.dir is not None and same_dir(config_dir, acc.dir) and isinstance(fields, dict):
                 acc.extra = fields
 
 
@@ -198,7 +227,8 @@ def write(path, doc):
 def main():
     ap = argparse.ArgumentParser(description="Collect the plan usage Claude Code reports into one JSON file.")
     ap.add_argument("--output", required=True)
-    ap.add_argument("--account", action="append", default=[], metavar="KEY=CONFIG_DIR")
+    ap.add_argument("--account", action="append", default=[], metavar="KEY=CONFIG_DIR",
+                    help="CONFIG_DIR empty for an account that runs omp only")
     ap.add_argument("--keep", default="", help="a copy on disk that outlives a reboot")
     ap.add_argument("--extra-command", default="")
     ap.add_argument("--extra-interval", type=int, default=900)
@@ -208,8 +238,8 @@ def main():
     accounts = []
     for spec in args.account:
         key, sep, config_dir = spec.partition("=")
-        if not sep or not key or not config_dir:
-            ap.error(f"--account expects KEY=CONFIG_DIR, got {spec!r}")
+        if not sep or not key:
+            ap.error(f"--account expects KEY=CONFIG_DIR or KEY=, got {spec!r}")
         accounts.append(Account(key, config_dir))
     output = Path(args.output)
     keep = Path(os.path.expanduser(args.keep)) if args.keep else None

@@ -25,6 +25,7 @@ add_executable(konvoy
     src/usageblock.cpp
     src/programstatus.cpp
     src/chats.cpp
+    src/omplogins.cpp
 )
 
 # The icon also travels inside the program, for runs from the build folder.

@@ -1,5 +1,6 @@
 #include "config.h"
 #include "mainwindow.h"
+#include "omplogins.h"
 #include "pane.h"
 
 #include <KAboutData>
@@ -11,6 +12,7 @@
 #include <QIcon>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QTextStream>
 #include <QTimer>
 
 namespace
@@ -25,6 +27,53 @@ void clearClaudeEnvironment()
             qunsetenv(name.toLocal8Bit().constData());
         }
     }
+}
+
+// konvoy --omp-logins: one ready OmpLogin line for each Claude login omp keeps, per omp
+// agent dir the accounts use, with the organization and the accounts bound to it.
+int printOmpLogins(const Config &config)
+{
+    QTextStream out(stdout);
+    QTextStream err(stderr);
+    if (!Omp::installed()) {
+        err << "konvoy: omp not found, neither in Konvoy's PATH nor in your shell's.\n";
+        return 1;
+    }
+    QStringList dirs;
+    for (const Account &account : config.accounts()) {
+        if (!dirs.contains(account.ompDir)) {
+            dirs.append(account.ompDir);
+        }
+    }
+    bool failed = false;
+    for (const QString &dir : std::as_const(dirs)) {
+        if (dir != dirs.first()) {
+            out << "\n";
+        }
+        out << "# omp's Claude logins in " << Config::collapseHome(dir) << "\n";
+        const OmpLogins *logins = OmpLoginCheck::instance()->wait(dir);
+        if (!logins || !logins->ok) {
+            out << "#   not read: " << (logins ? logins->error : QStringLiteral("no answer")) << "\n";
+            failed = true;
+            continue;
+        }
+        if (logins->logins.isEmpty()) {
+            out << "#   none yet; log in with /login in omp\n";
+        }
+        for (const Login &login : logins->logins) {
+            QStringList users;
+            for (const Account &account : config.accounts()) {
+                const std::optional<Login> named = Logins::named(account);
+                if (account.ompDir == dir && named && named->matches(login)) {
+                    users.append(QStringLiteral("%1 (%2)").arg(account.key, account.name));
+                }
+            }
+            out << "\n# " << (login.orgName.isEmpty() ? QStringLiteral("organization without a name") : login.orgName) << ", "
+                << (users.isEmpty() ? QStringLiteral("no account uses it") : QStringLiteral("used by ") + users.join(QStringLiteral(", "))) << "\n";
+            out << "OmpLogin=" << login.ompLoginText() << "\n";
+        }
+    }
+    return failed ? 1 : 0;
 }
 }
 
@@ -61,16 +110,25 @@ int main(int argc, char **argv)
     const QCommandLineOption removeHooksOption(QStringLiteral("remove-hooks"), QStringLiteral("Remove Konvoy's hooks again."));
     const QCommandLineOption hooksStatusOption(QStringLiteral("hooks-status"), QStringLiteral("Show whether Konvoy's hooks are installed."));
     const QCommandLineOption yesOption(QStringLiteral("yes"), QStringLiteral("With --install-hooks or --remove-hooks: do not ask."));
+    const QCommandLineOption ompLoginsOption(QStringLiteral("omp-logins"),
+                                             QStringLiteral("Print a ready OmpLogin line for each Claude login omp keeps, and the accounts using it."));
     parser.addOption(configOption);
     parser.addOption(delayOption);
     parser.addOption(installHooksOption);
     parser.addOption(removeHooksOption);
     parser.addOption(hooksStatusOption);
     parser.addOption(yesOption);
+    parser.addOption(ompLoginsOption);
     parser.addOption(openOption);
     parser.addOption(screenshotOption);
     parser.process(app);
     about.processCommandLine(&parser);
+
+    if (parser.isSet(ompLoginsOption)) {
+        const Config config(parser.value(configOption));
+        Omp::prefetch(config.shell());
+        return printOmpLogins(config);
+    }
 
     if (parser.isSet(installHooksOption) || parser.isSet(removeHooksOption) || parser.isSet(hooksStatusOption)) {
         const Config config(parser.value(configOption));
@@ -83,8 +141,21 @@ int main(int argc, char **argv)
         if (parser.isSet(yesOption)) {
             args.append(QStringLiteral("--yes"));
         }
+        // The hooks are Claude Code's; an omp-only account has no Claude Code to hook.
+        QTextStream out(stdout);
+        int claudeAccounts = 0;
         for (const Account &account : config.accounts()) {
+            if (account.ompOnly()) {
+                out << QStringLiteral("%1 (%2) runs omp only and needs no hooks; skipped.\n").arg(account.key, account.name);
+                continue;
+            }
             args.append(account.configDir + QStringLiteral("/settings.json"));
+            ++claudeAccounts;
+        }
+        out.flush();
+        if (claudeAccounts == 0) {
+            out << "No account runs Claude Code: nothing to do.\n";
+            return 0;
         }
         QProcess helper;
         helper.setProcessChannelMode(QProcess::ForwardedChannels);
@@ -107,6 +178,8 @@ int main(int argc, char **argv)
     }
 
     Config config(parser.value(configOption));
+    // Where omp is: asked of the user's shell while the window builds.
+    Omp::prefetch(config.shell());
     MainWindow window(&config);
     if (service) {
         QObject::connect(service.get(), &KDBusService::activateRequested, &window, [&window] {
