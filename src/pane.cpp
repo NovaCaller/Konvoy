@@ -1,4 +1,5 @@
 #include "pane.h"
+#include "chats.h"
 #include "shortcuts.h"
 #include "usage.h"
 
@@ -43,6 +44,21 @@ QString stripStatusGlyph(const QString &caption)
 {
     static const QRegularExpression glyph(QStringLiteral("^[^\\p{L}\\p{N}~/]\\s+"));
     return caption.trimmed().remove(glyph);
+}
+
+// omp writes "π <separator> <label>": a spinner frame (or ":" when it does not animate)
+// while it works, ">" on the user's turn and "!" while it waits for the user. The label
+// is the session's title or the folder, and may be missing.
+const QRegularExpression &ompTitlePattern()
+{
+    static const QRegularExpression title(QStringLiteral("^\\x{03C0} (\\S)(?: +(.*))?$"));
+    return title;
+}
+
+// Quoted for the shell, which runs the pane's command line.
+QString shellQuote(const QString &text)
+{
+    return QLatin1Char('\'') + QString(text).replace(QLatin1Char('\''), QStringLiteral("'\\''")) + QLatin1Char('\'');
 }
 
 // Written at every start, so it always matches this Konvoy.
@@ -286,7 +302,7 @@ void PaneHeader::paintEvent(QPaintEvent *)
     const qreal titleX = 32 + folderWidth + 8;
     const qreal titleWidth = right - titleX;
     p.drawText(QRectF(titleX, 0, titleWidth, r.height() - 2), Qt::AlignVCenter | Qt::AlignLeft,
-               QFontMetrics(small).elidedText(m_pane->title(), Qt::ElideRight, int(titleWidth)));
+               QFontMetrics(small).elidedText(m_pane->shownTitle(), Qt::ElideRight, int(titleWidth)));
 
     Theme::paintStateIcon(p, QPointF(iconX, (r.height() - 2) / 2), state);
 }
@@ -358,11 +374,12 @@ bool PaneHeader::event(QEvent *event)
 
 // ---------------------------------------------------------------- Pane
 
-Pane::Pane(const Config *config, const Account &account, const QString &folder, const QString &resumeSession, QWidget *parent)
+Pane::Pane(const Config *config, const Account &account, Harness harness, const QString &folder, const QString &resumeSession, QWidget *parent)
     : QWidget(parent)
     , m_config(config)
     , m_id(QUuid::createUuid().toString(QUuid::WithoutBraces))
     , m_account(account)
+    , m_harness(harness)
     , m_folder(folder)
     , m_stateSince(QDateTime::currentMSecsSinceEpoch())
 {
@@ -474,11 +491,33 @@ void Pane::releaseReservedShortcuts()
     }
 }
 
+QString Pane::launchCommand(const QString &resumeSession) const
+{
+    QString command = m_account.commandFor(m_harness);
+    if (isProgram()) {
+        return command;
+    }
+    if (isOmp()) {
+        // omp runs no Claude Code hooks; Konvoy's extension writes the same events.
+        command += QStringLiteral(" --extension ") + shellQuote(QStringLiteral(KONVOY_LIBEXECDIR "/konvoy-omp.ts"));
+        // omp moves a session started in the home folder to a temp folder unless told.
+        if (QDir(m_folder) == QDir::home()) {
+            command += QStringLiteral(" --allow-home");
+        }
+    }
+    // Both take the session id: Claude Code the whole id, omp also a prefix. omp fails
+    // on a session it never wrote (closed before its first answer) or has removed
+    // since, so an omp pane only continues one that is there and else starts fresh.
+    if (!resumeSession.isEmpty() && (!isOmp() || Chats::ompSessionExists(m_account.ompDir, m_folder, resumeSession))) {
+        command += QStringLiteral(" --resume ") + resumeSession;
+    }
+    return command;
+}
+
 void Pane::start(const QString &shell, const QString &resumeSession)
 {
-    QString command = m_account.command;
-    if (!resumeSession.isEmpty() && !isProgram()) {
-        command += QStringLiteral(" --resume ") + resumeSession;
+    const QString command = launchCommand(resumeSession);
+    if (command.contains(QStringLiteral(" --resume "))) {
         m_sessionId = resumeSession;
     }
     // Konsole expands $VARIABLES in a program's arguments with Konvoy's own
@@ -486,12 +525,20 @@ void Pane::start(const QString &shell, const QString &resumeSession)
     // helper that takes no arguments. The helper starts the account command in an
     // interactive shell, so shell functions work, and leaves an interactive shell
     // in the pane when Claude ends.
-    const QList<QPair<QByteArray, QString>> vars{
+    QList<QPair<QByteArray, QString>> vars{
         {QByteArrayLiteral("KONVOY_PANE"), m_id},
         {QByteArrayLiteral("KONVOY_DIR"), m_folder},
         {QByteArrayLiteral("KONVOY_SHELL"), shell},
         {QByteArrayLiteral("KONVOY_COMMAND"), command},
     };
+    // Konvoy's omp extension binds the session to the account's Claude login, read from
+    // its config dir, and hands long chats off before that login runs out.
+    if (isOmp()) {
+        vars.append({QByteArrayLiteral("KONVOY_ACCOUNT_DIR"), m_account.configDir});
+        vars.append({QByteArrayLiteral("KONVOY_ACCOUNT_NAME"), m_account.name});
+        vars.append({QByteArrayLiteral("KONVOY_OMP_HANDOFF_AT"), QString::number(m_config->ompHandoffAt())});
+        vars.append({QByteArrayLiteral("KONVOY_OMP_HANDOFF_MIN_TOKENS"), QString::number(m_config->ompHandoffMinTokens())});
+    }
     for (const auto &[name, value] : vars) {
         qputenv(name.constData(), value.toLocal8Bit());
     }
@@ -522,28 +569,62 @@ void Pane::adoptSession()
 
 void Pane::setCaption(const QString &caption)
 {
-    // Only Claude's titles count; they start with its status symbol. Shell or
-    // profile titles ("Profile 1", "zsh") are ignored. Claude alternates ◐ and ◑
-    // while it works and shows ✳ otherwise, including after Esc.
+    // Only the harness's own titles count. Claude Code puts its status symbol in front:
+    // ◐ and ◑ in turn while it works, ✳ otherwise, including after Esc. omp puts π and a
+    // separator (see ompTitlePattern). Shell or profile titles ("Profile 1", "zsh") are
+    // ignored.
     const QString trimmed = caption.trimmed();
     if (qEnvironmentVariableIsSet("KONVOY_DEBUG")) {
         fprintf(stderr, "konvoy: %lld caption [%s]\n", QDateTime::currentMSecsSinceEpoch() % 100000, qPrintable(trimmed));
     }
-    const QString title = stripStatusGlyph(trimmed);
-    if (title == trimmed || title.isEmpty()) {
-        return;
+    QString symbol;
+    QString title;
+    if (isOmp()) {
+        const QRegularExpressionMatch match = ompTitlePattern().match(trimmed);
+        if (!match.hasMatch()) {
+            return;
+        }
+        symbol = match.captured(1);
+        title = match.captured(2).trimmed();
+    } else {
+        title = stripStatusGlyph(trimmed);
+        if (title == trimmed || title.isEmpty()) {
+            return;
+        }
+        symbol = trimmed.left(1);
     }
-    const QChar symbol = trimmed.at(0);
-    const bool animating = symbol == QChar(0x25D0) || symbol == QChar(0x25D1);
+    const QChar first = symbol.at(0);
+    const bool animating = isOmp() ? symbol != QLatin1String(">") && symbol != QLatin1String("!")
+                                   : first == QChar(0x25D0) || first == QChar(0x25D1);
     m_titleSeen = true;
     if (isProgram()) {
         // A program has no hooks; its title says it all. Besides Claude's symbols it may
         // show "?": it waits for you, like a question. A still symbol after that means
         // you answered.
-        if (symbol == QLatin1Char('?') && m_hookState != PaneState::Question) {
+        if (first == QLatin1Char('?') && m_hookState != PaneState::Question) {
             m_hookState = PaneState::Question;
             m_seen = false;
-        } else if (symbol != QLatin1Char('?') && m_hookState == PaneState::Question) {
+        } else if (first != QLatin1Char('?') && m_hookState == PaneState::Question) {
+            m_hookState = PaneState::Idle;
+            m_seen = true;
+        }
+    } else if (isOmp()) {
+        // omp shows "!" while a dialog waits. Its extension says whether for a permission
+        // or an answer; the title also catches dialogs the extension does not hear of. Any
+        // other symbol means the dialog is closed, answered or declined, unless the report
+        // is older than the dialog: Konsole reports titles up to about 2 s late. A late
+        // report that slipped through is undone by the "!" that follows, which takes the
+        // extension's word for the dialog again.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (first == QLatin1Char('!') && !Theme::needsYou(m_hookState)) {
+            if (now - m_dialogAt < 5000) {
+                m_hookState = m_dialogState;
+            } else {
+                m_hookState = PaneState::Question;
+                m_dialogAt = now;
+            }
+            m_seen = false;
+        } else if (first != QLatin1Char('!') && Theme::needsYou(m_hookState) && now - m_dialogAt >= 1500) {
             m_hookState = PaneState::Idle;
             m_seen = true;
         }
@@ -564,7 +645,8 @@ void Pane::setCaption(const QString &caption)
         m_seen = false;
     }
     m_animating = animating;
-    if (title != m_title) {
+    // omp leaves the label out before a session has a title or folder; the last stays.
+    if (!title.isEmpty() && title != m_title) {
         m_title = title;
         m_header->update();
         Q_EMIT changed(this);
@@ -616,11 +698,15 @@ void Pane::applyEvent(const QStringList &fields)
     const QString session = fields.value(2);
     const QString tool = fields.value(3);
     const QString type = fields.value(4);
-    if (!session.isEmpty() && session != m_sessionId) {
+    // omp's extension sends the id only once omp has written the chat, and a
+    // SessionStart without one means a new chat with nothing to continue yet (/new).
+    const bool clears = isOmp() && event == QLatin1String("SessionStart") && session.isEmpty();
+    if ((!session.isEmpty() || clears) && session != m_sessionId) {
         m_sessionId = session;
         Q_EMIT sessionChanged();
     }
-    if (fields.size() > 5) {
+    // Claude Code's hook passes the session's config dir; omp's extension leaves it empty.
+    if (fields.size() > 5 && !isOmp()) {
         const Account *account = m_config->accountForConfigDir(fields.at(5));
         if (account && account->key != m_account.key) {
             setAccount(*account);
@@ -642,11 +728,13 @@ void Pane::applyEvent(const QStringList &fields)
     } else if (event == QLatin1String("PreToolUse")) {
         if (asks && fresh) {
             m_hookState = PaneState::Question;
+            m_dialogState = m_hookState;
             m_dialogAt = at;
         }
     } else if (event == QLatin1String("PermissionRequest")) {
         if (fresh) {
             m_hookState = asks ? PaneState::Question : PaneState::Permission;
+            m_dialogState = m_hookState;
             m_dialogAt = at;
         }
     } else if (event == QLatin1String("Notification")) {
@@ -778,11 +866,7 @@ void Pane::restartClaude()
     if (!m_terminal || m_state != PaneState::Exited) {
         return;
     }
-    QString command = m_account.command;
-    if (!m_sessionId.isEmpty() && !isProgram()) {
-        command += QStringLiteral(" --resume ") + m_sessionId;
-    }
-    m_terminal->sendInput(command + QLatin1Char('\n'));
+    m_terminal->sendInput(launchCommand(isProgram() ? QString() : m_sessionId) + QLatin1Char('\n'));
     focusTerminal();
 }
 
@@ -795,7 +879,8 @@ bool Pane::eventFilter(QObject *watched, QEvent *event)
 {
     // Enter, Esc or a digit while a dialog waits: if Claude neither starts working
     // nor reports anything soon after, the dialog was declined or dismissed.
-    if (event->type() == QEvent::KeyPress && Theme::needsYou(m_state) && !isProgram()) {
+    // A program's and omp's titles say when a dialog closed.
+    if (event->type() == QEvent::KeyPress && Theme::needsYou(m_state) && !isProgram() && !isOmp()) {
         const int key = static_cast<QKeyEvent *>(event)->key();
         if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Escape || (key >= Qt::Key_1 && key <= Qt::Key_9)) {
             m_answerKeyAt = QDateTime::currentMSecsSinceEpoch();
@@ -864,6 +949,14 @@ void Pane::focusTerminal()
     }
 }
 
+QString Pane::shownTitle() const
+{
+    if (!isOmp()) {
+        return m_title;
+    }
+    return m_title.isEmpty() ? QStringLiteral("omp") : QStringLiteral("omp · ") + m_title;
+}
+
 QString Pane::place() const
 {
     return isProgram() ? m_account.name : Config::collapseHome(m_folder);
@@ -878,10 +971,11 @@ void Pane::watchClaude()
         watchProgram();
         return;
     }
-    // Same claude as last time: nothing to do, and no /proc scan.
+    // Same claude (or omp) as last time: nothing to do, and no /proc scan.
+    const QString process = Harnesses::process(m_harness);
     if (m_claudePid > 0) {
         QFile comm(QStringLiteral("/proc/%1/comm").arg(m_claudePid));
-        if (comm.open(QIODevice::ReadOnly) && comm.readAll().trimmed() == "claude") {
+        if (comm.open(QIODevice::ReadOnly) && QString::fromLatin1(comm.readAll().trimmed()) == process) {
             checkBackground();
             return;
         }
@@ -891,7 +985,7 @@ void Pane::watchClaude()
     QHash<qint64, QString> names;
     const QList<qint64> pids = descendants(m_terminal->terminalProcessId(), &names);
     for (qint64 pid : pids) {
-        if (names.value(pid) != QLatin1String("claude")) {
+        if (names.value(pid) != process) {
             continue;
         }
         m_claudePid = pid;
@@ -899,9 +993,13 @@ void Pane::watchClaude()
             m_exited = false;
             recompute();
         }
-        const Account *account = m_config->accountForConfigDir(readEnvironmentVariable(pid, "CLAUDE_CONFIG_DIR"));
-        if (account && account->key != m_account.key) {
-            setAccount(*account);
+        // A new claude may run under another account (/switch). omp has no config dir
+        // of Claude Code's, so its pane keeps its account.
+        if (!isOmp()) {
+            const Account *account = m_config->accountForConfigDir(readEnvironmentVariable(pid, "CLAUDE_CONFIG_DIR"));
+            if (account && account->key != m_account.key) {
+                setAccount(*account);
+            }
         }
         return;
     }
@@ -936,7 +1034,11 @@ void Pane::checkBackground()
     // Claude starts a turn by itself when a background task ends, and that turn's
     // Stop brings the new list. A shell stopped from Claude's task list may end
     // without one, so when only shells were listed and none has run for a few
-    // checks while Claude stays still, the pane is done.
+    // checks while Claude stays still, the pane is done. omp's extension watches omp's
+    // background jobs itself and reports when they are over.
+    if (isOmp()) {
+        return;
+    }
     const bool onlyShells = std::all_of(m_backgroundTasks.cbegin(), m_backgroundTasks.cend(), [](const QString &kind) {
         return kind == QLatin1String("shell");
     });
@@ -964,8 +1066,9 @@ bool Pane::claudeRunning() const
     }
     QHash<qint64, QString> names;
     const QList<qint64> pids = descendants(shellPid, &names);
+    const QString process = Harnesses::process(m_harness);
     for (qint64 pid : pids) {
-        if (names.value(pid) == QLatin1String("claude")) {
+        if (names.value(pid) == process) {
             return true;
         }
     }

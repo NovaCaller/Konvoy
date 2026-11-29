@@ -68,7 +68,7 @@ QString paneTooltip(const Pane *pane, const QString &hint)
     if (pane->state() == PaneState::Background) {
         state += QStringLiteral(": ") + pane->backgroundTasks().join(QStringLiteral(", "));
     }
-    const QString where = pane->isProgram() ? pane->title() : Config::collapseHome(pane->folder()) + QLatin1Char('\n') + pane->title();
+    const QString where = pane->isProgram() ? pane->title() : Config::collapseHome(pane->folder()) + QLatin1Char('\n') + pane->shownTitle();
     return QStringLiteral("%1 · %2\n%3\n\n%4").arg(pane->account().name, where, state, hint);
 }
 
@@ -222,7 +222,7 @@ void CardList::paintCard(QPainter &p, const Pane *pane, const QRectF &r, int num
                Qt::AlignVCenter | Qt::AlignLeft,
                QFontMetrics(bold).elidedText(pane->isProgram() ? pane->place() : QDir(pane->folder()).dirName(), Qt::ElideRight, int(folderWidth)));
 
-    const QString title = pane->title().isEmpty() ? pane->place() : pane->title();
+    const QString title = pane->shownTitle().isEmpty() ? pane->place() : pane->shownTitle();
     const qreal titleWidth = r.width() - 40 - (minimized ? 16 : 0);
     p.setFont(small);
     p.setPen(minimized ? Theme::withAlpha(dim, 0.7) : dim);

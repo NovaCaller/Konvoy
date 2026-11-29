@@ -71,7 +71,8 @@ QString describe(const Pane *pane)
     if (pane->isProgram()) {
         return pane->place() + title;
     }
-    return QStringLiteral("%1 · %2%3").arg(pane->account().name, Config::collapseHome(pane->folder()), title);
+    const QString account = pane->isOmp() ? pane->account().name + QStringLiteral(" (omp)") : pane->account().name;
+    return QStringLiteral("%1 · %2%3").arg(account, Config::collapseHome(pane->folder()), title);
 }
 }
 
@@ -245,10 +246,10 @@ void MainWindow::newPane()
         }
         return;
     }
-    openPane(dialog.accountKey(), dialog.folder(), dialog.sessionId());
+    openPane(dialog.accountKey(), dialog.folder(), dialog.sessionId(), dialog.harness());
 }
 
-Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, const QString &resumeSession)
+Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, const QString &resumeSession, std::optional<Harness> harness)
 {
     const Account *account = m_config->account(accountKey);
     if (!account) {
@@ -260,7 +261,7 @@ Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, con
     if (!account->program) {
         m_config->addRecentFolder(dir);
     }
-    auto *pane = new Pane(m_config, *account, dir, resumeSession, m_grid);
+    auto *pane = new Pane(m_config, *account, harness.value_or(m_config->defaultHarness()), dir, resumeSession, m_grid);
     adoptPane(pane);
     return pane;
 }
@@ -712,6 +713,7 @@ void MainWindow::saveSession()
     for (int i = 0; i < panes.size(); ++i) {
         KConfigGroup g = state->group(QStringLiteral("Pane %1").arg(i));
         g.writeEntry("Account", panes.at(i)->account().key);
+        g.writeEntry("Harness", Harnesses::key(panes.at(i)->harness()));
         g.writeEntry("Folder", Config::collapseHome(panes.at(i)->folder()));
         g.writeEntry("Session", panes.at(i)->sessionId());
         g.writeEntry("Minimized", panes.at(i)->isMinimized());
@@ -741,7 +743,9 @@ void MainWindow::restoreSession()
         if (folder.isEmpty()) {
             continue;
         }
-        Pane *pane = openPane(key, folder, g.readEntry("Session", QString()));
+        // A pane saved before there was a choice of harness ran Claude Code.
+        const Harness harness = Harnesses::fromKey(g.readEntry("Harness", QStringLiteral("claude"))).value_or(Harness::Claude);
+        Pane *pane = openPane(key, folder, g.readEntry("Session", QString()), harness);
         if (pane && g.readEntry("Minimized", false)) {
             m_grid->setMinimized(pane, true);
         }

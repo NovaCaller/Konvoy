@@ -26,19 +26,20 @@ fi
 
 # A claude started inside a pane, such as a claude -p that a chat runs, inherits
 # KONVOY_PANE. Only the pane's own claude counts, so an event from a claude that has
-# another one above it on the way up to Konvoy is left out. The walk stops at Konvoy,
-# because Konvoy itself may have been started from a chat.
-claudes=0
+# another agent (claude, or omp in an omp pane) above it on the way up to Konvoy is
+# left out. The walk stops at Konvoy, because Konvoy itself may have been started from
+# a chat.
+agents=0
 pid=$PPID
 while [ "$pid" -gt 1 ] && read -r comm 2>/dev/null <"/proc/$pid/comm"; do
     [ "$comm" = konvoy ] && break
-    [ "$comm" = claude ] && claudes=$((claudes + 1))
+    case $comm in claude | omp) agents=$((agents + 1)) ;; esac
     read -r stat 2>/dev/null <"/proc/$pid/stat" || break
     stat=${stat##*) }
     stat=${stat#* }
     pid=${stat%% *}
 done
-if [ "$claudes" -gt 1 ]; then
+if [ "$agents" -gt 1 ]; then
     exit 0
 fi
 

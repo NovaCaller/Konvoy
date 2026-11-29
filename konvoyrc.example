@@ -6,10 +6,17 @@
 #   Command    what the pane's shell runs to start Claude Code
 #              (a binary, a wrapper script or a shell function)
 #   ConfigDir  the account's CLAUDE_CONFIG_DIR, ~/.claude for the default one
+#   OmpCommand optional, what the pane's shell runs to start omp, omp by default
+#   OmpDir     optional, omp's agent folder, whose sessions folder holds omp's
+#              chats, ~/.omp/agent by default
 #   Color      optional, a palette colour is used when missing
+#
+# Every account can run either harness, Claude Code or omp. The new pane dialog
+# picks one for each pane; Harness says which one it picks first, claude or omp.
 
 [General]
 Accounts=A
+Harness=claude
 
 [Account A]
 Name=claude
@@ -24,6 +31,11 @@ ConfigDir=~/.claude
 # Name=work
 # Command=CLAUDE_CONFIG_DIR=~/.claude-work claude
 # ConfigDir=~/.claude-work
+#
+# An omp pane runs on the account's Claude login only, the one in ConfigDir's
+# .claude.json, so omp needs that login too: log in to it once with /login in
+# omp. omp keeps all its logins together; Konvoy picks the account's for each
+# pane.
 
 # Optional: other terminal programs that get a pane, listed under
 # Programs and each with a group [Program <key>]. Their keys must differ from
@@ -48,6 +60,17 @@ ConfigDir=~/.claude
 # Command=my-assistant-chat
 # Status=my-assistant-ctl konvoy
 # Badge=🌿
+
+[Omp]
+# An omp pane stays on its account's login, also at the limit. Before the
+# login runs out, a long chat is handed off (omp's handoff compaction) while
+# its cache is still warm, so it is not sent again in full when the window
+# resets or the chat moves to another account.
+#   HandoffAt         percent of the login's 5 hour or 7 day window, 90 by
+#                     default; 0 never hands off
+#   HandoffMinTokens  only chats at least this long, 100000 by default
+HandoffAt=90
+HandoffMinTokens=100000
 
 [Folders]
 # Always listed first in the new pane dialog. The star in the dialog edits this.

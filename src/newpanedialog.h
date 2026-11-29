@@ -68,6 +68,8 @@ public:
     QString folder() const;
     QString sessionId() const; // empty for a new chat
     bool isProgram() const;
+    // The coding agent the account runs in the pane; the config's default at first.
+    Harness harness() const;
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
@@ -80,11 +82,12 @@ private:
 
     Config *m_config;
     QButtonGroup *m_accounts;
+    QComboBox *m_harnessBox;
     FolderList *m_folders;
     QLineEdit *m_path;
     QComboBox *m_chats;
     QTimer *m_chatsTimer;
     QStringList m_openSessions;
     QDialogButtonBox *m_buttons;
-    QList<QWidget *> m_folderParts; // greyed out while a program is chosen
+    QList<QWidget *> m_folderParts; // greyed out while a program is chosen, with the harness
 };

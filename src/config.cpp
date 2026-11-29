@@ -17,6 +17,40 @@ const QList<QColor> &palette()
 }
 
 constexpr int maxRecentFolders = 12;
+
+const QString ompDefaultCommand = QStringLiteral("omp");
+const QString ompDefaultDir = QStringLiteral("~/.omp/agent");
+}
+
+namespace Harnesses
+{
+QString key(Harness harness)
+{
+    return harness == Harness::Omp ? QStringLiteral("omp") : QStringLiteral("claude");
+}
+
+QString name(Harness harness)
+{
+    return harness == Harness::Omp ? QStringLiteral("omp") : QStringLiteral("Claude Code");
+}
+
+std::optional<Harness> fromKey(const QString &key)
+{
+    const QString k = key.trimmed().toLower();
+    if (k == QLatin1String("claude")) {
+        return Harness::Claude;
+    }
+    if (k == QLatin1String("omp")) {
+        return Harness::Omp;
+    }
+    return std::nullopt;
+}
+
+QString process(Harness harness)
+{
+    // omp renames its process (prctl PR_SET_NAME) from bun to omp at start.
+    return harness == Harness::Omp ? QStringLiteral("omp") : QStringLiteral("claude");
+}
 }
 
 Config::Config(const QString &file)
@@ -44,6 +78,8 @@ void Config::loadAccounts()
         a.name = g.readEntry("Name", key);
         a.command = g.readEntry("Command", QStringLiteral("claude"));
         a.configDir = QDir::cleanPath(expandHome(g.readEntry("ConfigDir", QStringLiteral("~/.claude"))));
+        a.ompCommand = g.readEntry("OmpCommand", ompDefaultCommand);
+        a.ompDir = QDir::cleanPath(expandHome(g.readEntry("OmpDir", ompDefaultDir)));
         a.color = QColor::fromString(g.readEntry("Color", QString()));
         if (!a.color.isValid()) {
             a.color = palette().at(paletteIndex % palette().size());
@@ -52,8 +88,15 @@ void Config::loadAccounts()
         m_accounts.append(a);
     }
     if (m_accounts.isEmpty()) {
-        m_accounts.append(Account{QStringLiteral("A"), QStringLiteral("claude"), QStringLiteral("claude"),
-                                  QDir::cleanPath(expandHome(QStringLiteral("~/.claude"))), palette().first()});
+        Account a;
+        a.key = QStringLiteral("A");
+        a.name = QStringLiteral("claude");
+        a.command = QStringLiteral("claude");
+        a.configDir = QDir::cleanPath(expandHome(QStringLiteral("~/.claude")));
+        a.ompCommand = ompDefaultCommand;
+        a.ompDir = QDir::cleanPath(expandHome(ompDefaultDir));
+        a.color = palette().first();
+        m_accounts.append(a);
     }
     const QStringList programs = m_config->group(QStringLiteral("General")).readEntry("Programs", QStringList());
     for (const QString &key : programs) {
@@ -110,6 +153,19 @@ QString Config::shell() const
         s = qEnvironmentVariable("SHELL", QStringLiteral("/bin/sh"));
     }
     return s;
+}
+
+Harness Config::defaultHarness() const
+{
+    const QString key = m_config->group(QStringLiteral("General")).readEntry("Harness", QString());
+    if (key.isEmpty()) {
+        return Harness::Claude;
+    }
+    const std::optional<Harness> harness = Harnesses::fromKey(key);
+    if (!harness) {
+        qWarning("konvoy: [General] Harness is claude or omp, not %s; using claude", qPrintable(key));
+    }
+    return harness.value_or(Harness::Claude);
 }
 
 QStringList Config::readFolders(const char *key) const
@@ -180,6 +236,16 @@ void Config::setColumns(int columns)
     KConfigGroup g = m_config->group(QStringLiteral("Layout"));
     g.writeEntry("Columns", columns);
     g.sync();
+}
+
+int Config::ompHandoffAt() const
+{
+    return qBound(0, m_config->group(QStringLiteral("Omp")).readEntry("HandoffAt", 90), 100);
+}
+
+int Config::ompHandoffMinTokens() const
+{
+    return qMax(0, m_config->group(QStringLiteral("Omp")).readEntry("HandoffMinTokens", 100000));
 }
 
 QString Config::usageExtraCommand() const

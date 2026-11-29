@@ -1,8 +1,8 @@
 <h1><img src="icons/io.github.tobias2909.konvoy.svg" width="40" height="40" align="absmiddle" alt=""> Konvoy</h1>
 
-Konvoy runs several Claude Code sessions side by side in one KDE window. Every
-session is a real Konsole terminal, and a slim sidebar shows which one is at
-work, which one waits for you and which one is done. Below that it shows how
+Konvoy runs several Claude Code or omp sessions side by side in one KDE window.
+Every session is a real Konsole terminal, and a slim sidebar shows which one is
+at work, which one waits for you and which one is done. Below that it shows how
 much of the 5 hour and 7 day limits each of your Claude accounts has used and
 when they reset.
 
@@ -33,6 +33,10 @@ the background and one is still at work.*
 * Several Claude accounts side by side, each in its own colour. Every new
   session asks which account to use, and an account at its limit shows
   greyed out there
+* Every account can run Claude Code or [omp](https://omp.sh). The new pane
+  dialog picks the harness for each session, starting from the one in your
+  config. An omp session stays on its account's login, and a long chat is
+  handed off before that login runs out, so it is not sent again in full
 * Other terminal programs can get a pane too, such as a chat with a local
   assistant. Listed in your config, they show up in their own row of the new
   pane dialog and get the same states, notifications and sound when they set
@@ -66,7 +70,7 @@ the background and one is still at work.*
 ## Install
 
 Konvoy needs Claude Code, KDE Frameworks 6 with Konsole, CMake and extra cmake
-modules to build, and bash and Python 3 for its helpers.
+modules to build, and bash and Python 3 for its helpers. omp is optional.
 
 ```sh
 git clone https://github.com/Tobias2909/Konvoy.git
@@ -87,7 +91,9 @@ konvoy --install-hooks
 ```
 
 Konvoy now sits in your application menu. `konvoy --remove-hooks` takes the
-hooks out again.
+hooks out again. omp needs no hooks: Konvoy hands omp its own extension when
+it starts it. An omp pane runs on its account's Claude login only, so log in
+to each account once in omp with `/login`.
 
 Konvoy sends no requests of its own. The usage numbers are the ones Claude Code
 hands to its status line after every answer. To pass them on, add these two

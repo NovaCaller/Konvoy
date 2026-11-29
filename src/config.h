@@ -6,11 +6,33 @@
 #include <QString>
 #include <QStringList>
 
+#include <optional>
+
+// The coding agent a pane runs for an account. Every account can run either; the new
+// pane dialog picks one, [General] Harness says which one it picks first.
+enum class Harness {
+    Claude, // Claude Code: hooks in the account's settings.json, chats in ConfigDir/projects
+    Omp,    // omp: Konvoy's extension passed on its command line, chats in OmpDir/sessions
+};
+
+namespace Harnesses
+{
+// "claude" or "omp": the config's and the state file's word for it.
+QString key(Harness harness);
+// "Claude Code" or "omp": what the dialog shows.
+QString name(Harness harness);
+std::optional<Harness> fromKey(const QString &key);
+// The name the harness's process has in /proc/<pid>/comm.
+QString process(Harness harness);
+}
+
 struct Account {
     QString key;       // also the letter on the badge
     QString name;
-    QString command;   // run by the pane's shell
+    QString command;   // run by the pane's shell to start Claude Code (or the program)
     QString configDir; // absolute, the account's CLAUDE_CONFIG_DIR; empty for a program
+    QString ompCommand; // run by the pane's shell to start omp for this account
+    QString ompDir;     // absolute, the omp agent folder whose sessions/ holds its chats
     QColor color;
     // Another program instead of Claude Code, such as a chat with a local assistant.
     // Its pane has no folder, chats, hooks or usage; the state comes from its title.
@@ -20,6 +42,8 @@ struct Account {
     QString status;
     int statusEvery = 10;
     QString badge;
+
+    QString commandFor(Harness harness) const { return harness == Harness::Omp && !program ? ompCommand : command; }
 };
 
 // Konvoy's settings, ~/.config/konvoyrc unless another file is given.
@@ -35,6 +59,8 @@ public:
     const Account *accountForConfigDir(const QString &dir) const;
 
     QString shell() const;
+    // The harness the new pane dialog picks first: [General] Harness, Claude Code by default.
+    Harness defaultHarness() const;
 
     QStringList pinnedFolders() const;
     void setPinnedFolders(const QStringList &folders);
@@ -44,6 +70,12 @@ public:
 
     int columns() const; // 0 = automatic
     void setColumns(int columns);
+
+    // [Omp]: an omp pane hands its chat off (omp's handoff compaction) once its login has
+    // used this many percent of its 5 hour or 7 day window, if the chat holds at least
+    // this many tokens. 0 percent never hands off.
+    int ompHandoffAt() const;
+    int ompHandoffMinTokens() const;
 
     // [Usage]
     QString usageExtraCommand() const;  // optional, adds fields such as resets

@@ -50,6 +50,8 @@ target_link_libraries(konvoy PRIVATE
 
 install(TARGETS konvoy ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
 install(PROGRAMS hooks/konvoy-hook hooks/konvoy-hooks usage/konvoy-usage usage/konvoy-statusline DESTINATION ${KDE_INSTALL_LIBEXECDIR})
+# omp loads it from there: an omp pane's command gets --extension with this path.
+install(FILES hooks/konvoy-omp.ts DESTINATION ${KDE_INSTALL_LIBEXECDIR})
 install(FILES konvoy.notifyrc DESTINATION ${KDE_INSTALL_KNOTIFYRCDIR})
 install(FILES icons/io.github.tobias2909.konvoy.svg DESTINATION ${KDE_INSTALL_ICONDIR}/hicolor/scalable/apps)
 # The menu entry gets the full path: a prefix like ~/.local/bin is often only in the

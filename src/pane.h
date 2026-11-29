@@ -47,14 +47,16 @@ private:
     bool m_minimizeHover = false;
 };
 
-// One Claude Code session: a real Konsole terminal running the account's command
-// inside the user's interactive shell, so shell functions and wrappers keep working.
+// One coding agent session (Claude Code or omp) or program: a real Konsole terminal
+// running the account's command for that harness inside the user's interactive shell,
+// so shell functions and wrappers keep working.
 class Pane : public QWidget
 {
     Q_OBJECT
 public:
     // With a session id the pane continues that chat instead of starting a new one.
-    Pane(const Config *config, const Account &account, const QString &folder, const QString &resumeSession = QString(), QWidget *parent = nullptr);
+    Pane(const Config *config, const Account &account, Harness harness, const QString &folder, const QString &resumeSession = QString(),
+         QWidget *parent = nullptr);
 
     // Drag and drop of a header carries the pane id in this format.
     static const QString mimeType;
@@ -66,9 +68,14 @@ public:
     QString folder() const { return m_folder; }
     // A program pane (not Claude Code): no folder, chats or hooks.
     bool isProgram() const { return m_account.program; }
+    Harness harness() const { return m_harness; }
+    // An omp session: its state comes from omp's title and Konvoy's omp extension.
+    bool isOmp() const { return m_harness == Harness::Omp && !isProgram(); }
     // What the header and the card name the pane by: the folder, or the program's name.
     QString place() const;
     QString title() const { return m_title; }
+    // The title as the header and the card show it: marked "omp · " in an omp pane.
+    QString shownTitle() const;
     PaneState state() const { return m_state; }
     qint64 stateSince() const { return m_stateSince; }
     QString sessionId() const { return m_sessionId; }
@@ -92,7 +99,7 @@ public:
     void focusTerminal();
     void refreshHeader();
 
-    // True while a claude process runs somewhere below the pane's shell.
+    // True while the harness's process runs somewhere below the pane's shell.
     bool claudeRunning() const;
 
 Q_SIGNALS:
@@ -119,6 +126,9 @@ protected:
 
 private:
     void start(const QString &shell, const QString &resumeSession);
+    // What the pane's shell runs: the account's command for the harness, with omp's
+    // extension and the chat to continue.
+    QString launchCommand(const QString &resumeSession) const;
     void setAccount(const Account &account);
     void releaseReservedShortcuts();
     void adoptSession();
@@ -136,6 +146,7 @@ private:
     const Config *m_config;
     QString m_id;
     Account m_account;
+    Harness m_harness;
     QString m_folder;
     QString m_title;
     PaneState m_state = PaneState::Starting;
@@ -148,7 +159,7 @@ private:
     QPointer<KParts::ReadOnlyPart> m_part;
     TerminalInterface *m_terminal = nullptr;
     QString m_sessionPath; // D-Bus path of the Konsole session inside this process
-    qint64 m_claudePid = 0; // the claude process last seen in this pane
+    qint64 m_claudePid = 0; // the harness's process (claude or omp) last seen in this pane
     QString m_sessionId;
 
     // State tracking. The hooks say what Claude is waiting for, the animated
@@ -165,6 +176,7 @@ private:
     bool m_exited = false;
     qint64 m_lastEventAt = 0;
     qint64 m_dialogAt = 0;       // when the last permission or question hook ran
+    PaneState m_dialogState = PaneState::Question; // what that hook said the dialog wants
     qint64 m_answerKeyAt = 0;
     QStringList m_backgroundTasks;
     int m_quietChecks = 0;       // checks in a row without a background shell

@@ -25,7 +25,9 @@ public:
 
     // Opens a pane without the dialog (command line --open, restore). With a session id
     // the pane continues that chat.
-    Pane *openPane(const QString &accountKey, const QString &folder, const QString &resumeSession = QString());
+    // Without a harness the pane runs the config's default one.
+    Pane *openPane(const QString &accountKey, const QString &folder, const QString &resumeSession = QString(),
+                   std::optional<Harness> harness = std::nullopt);
     // Reopens the panes of the last run with their layout and continues their chats.
     void restoreSession();
 

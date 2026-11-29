@@ -253,6 +253,23 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
     connect(m_chatsTimer, &QTimer::timeout, this, &NewPaneDialog::fillChats);
     connect(m_path, &QLineEdit::textChanged, m_chatsTimer, qOverload<>(&QTimer::start));
 
+    // Last: the harness. Every account can run either; the chat list follows the choice.
+    layout->addSpacing(6);
+    auto *harnessLabel = sectionLabel(QStringLiteral("Harness"), this);
+    layout->addWidget(harnessLabel);
+    m_harnessBox = new QComboBox(this);
+    for (const Harness harness : {Harness::Claude, Harness::Omp}) {
+        m_harnessBox->addItem(Harnesses::name(harness), int(harness));
+        m_harnessBox->setItemData(m_harnessBox->count() - 1,
+                                  harness == Harness::Omp ? QStringLiteral("Runs the account's OmpCommand, omp by default")
+                                                          : QStringLiteral("Runs the account's Command"),
+                                  Qt::ToolTipRole);
+    }
+    m_harnessBox->setCurrentIndex(m_harnessBox->findData(int(config->defaultHarness())));
+    layout->addWidget(m_harnessBox);
+    m_folderParts.append({harnessLabel, m_harnessBox});
+    connect(m_harnessBox, &QComboBox::currentIndexChanged, m_chatsTimer, qOverload<>(&QTimer::start));
+
     m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     m_buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Open"));
     layout->addWidget(m_buttons);
@@ -283,6 +300,11 @@ bool NewPaneDialog::isProgram() const
     return button && button->account().program;
 }
 
+Harness NewPaneDialog::harness() const
+{
+    return m_harnessBox->currentData().toInt() == int(Harness::Omp) ? Harness::Omp : Harness::Claude;
+}
+
 QString NewPaneDialog::sessionId() const
 {
     return m_chats->currentData().toString();
@@ -291,12 +313,13 @@ QString NewPaneDialog::sessionId() const
 void NewPaneDialog::fillChats()
 {
     // Before an account is chosen the chats of all accounts count; after that only
-    // the ones that account can continue.
+    // the ones that account can continue, from where the chosen harness keeps them.
+    const bool omp = harness() == Harness::Omp;
     QStringList dirs;
     const QString key = accountKey();
     for (const Account &account : m_config->accounts()) {
         if (key.isEmpty() || account.key == key) {
-            dirs.append(account.configDir);
+            dirs.append(omp ? account.ompDir : account.configDir);
         }
     }
     const QString keep = sessionId();
@@ -307,7 +330,7 @@ void NewPaneDialog::fillChats()
         return;
     }
     auto *model = qobject_cast<QStandardItemModel *>(m_chats->model());
-    for (const Chat &chat : Chats::recent(dirs, f)) {
+    for (const Chat &chat : omp ? Chats::recentOmp(dirs, f) : Chats::recent(dirs, f)) {
         const bool open = m_openSessions.contains(chat.id);
         m_chats->addItem(QIcon::fromTheme(QStringLiteral("dialog-messages")),
                          QStringLiteral("%1 · %2%3").arg(chat.title, Chats::age(chat.modified), open ? QStringLiteral(" · open in a pane") : QString()),
@@ -372,7 +395,7 @@ void NewPaneDialog::updateOk()
     }
     // Why the folder parts are grey, said in the list itself: the dialog keeps its size.
     auto *button = qobject_cast<AccountButton *>(m_accounts->checkedButton());
-    m_folders->setMessage(program ? QStringLiteral("%1 runs in its own pane.\nIt needs no folder and no conversation.").arg(button->account().name)
+    m_folders->setMessage(program ? QStringLiteral("%1 runs in its own pane.\nIt needs no harness, folder or conversation.").arg(button->account().name)
                                   : QString());
     const QString f = folder();
     m_buttons->button(QDialogButtonBox::Ok)->setEnabled(program || (!accountKey().isEmpty() && !f.isEmpty() && QDir(f).exists()));

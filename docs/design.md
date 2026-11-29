@@ -1,7 +1,7 @@
 # Konvoy design
 
-Konvoy is one KDE window that runs several Claude Code sessions side by side
-and shows at a glance which of them is waiting for you.
+Konvoy is one KDE window that runs several Claude Code or omp sessions side by
+side and shows at a glance which of them is waiting for you.
 
 ## Window
 
@@ -54,6 +54,102 @@ hook reports the config dir it sees, and the pane follows.
 
 An entry without its own colour gets the palette colour of its place in the
 list, so giving one entry a colour leaves the others' as they were.
+
+## Harnesses
+
+Every account can run either of two harnesses, Claude Code or omp. The new
+pane dialog picks one for each pane, starting from `[General] Harness`
+(`claude` or `omp`, `claude` when missing). The pane keeps its harness for its
+whole life, through a restart and a restore.
+
+| | Claude Code | omp |
+|---|---|---|
+| Command | `Command` | `OmpCommand`, `omp` by default |
+| Chats | `ConfigDir/projects` | `OmpDir/sessions`, `OmpDir` is `~/.omp/agent` by default |
+| Process | `claude` | `omp` (omp renames itself from `bun` at start) |
+| Title | `◐`/`◑` while working, `✳` otherwise | `π ⠋ label` while working, `π > label` on your turn, `π ! label` while it waits for you |
+| Events | Konvoy's hooks in the account's `settings.json` | Konvoy's omp extension |
+| Login | the account's (`ConfigDir`) | the account's, picked from omp's logins |
+| Usage | its status line | none |
+
+### Logins
+
+An omp pane is bound to its account's Claude login, as a Claude pane is: the
+login in `ConfigDir/.claude.json` (`~/.claude.json` for `~/.claude`), whose
+email and organization pick the matching one of omp's stored logins. omp keeps
+all its logins in one place, and on its own it moves a session to another
+login when the one it uses runs low (its reserve, the last 10 % by default),
+runs out or sits idle for an hour. Every move sends the whole chat again,
+because a prompt cache belongs to one login. Konvoy's extension restricts each
+session to the account's login (omp's `sessions.restrict`): the main session
+when it starts or switches, each subagent before its first request, since
+subagents do not inherit a restriction. omp then never moves it, not even at
+the limit: requests fail until the window resets, unless omp spends a saved
+reset on that login (its `claudeResets` settings). Moving a chat to another
+account is the user's choice: continue it in a new pane of that account.
+Without a login in `.claude.json`, or without that login in omp, the pane
+says so in omp.
+
+A chat that waits out a limit is sent again in full too: the cache lasts at
+most an hour. So once the login has used `[Omp] HandoffAt` percent (90 by
+default, 0 never) of its 5 hour or 7 day window, and the chat holds at least
+`HandoffMinTokens` tokens (100000 by default), the extension runs omp's
+handoff compaction after the turn, while the login still serves and its cache
+is warm. The chat goes on from the handoff document and the latest messages,
+which is what gets sent again later. Once per window and chat; the numbers are
+omp's usage reports for that login. omp's title stays still during a
+compaction, so while the extension checks the usage of a long chat and hands it
+off it shows omp's static working title (`π : label`), and it reports the turn
+over after the handoff: the pane stays working until then. A turn that runs
+from below the mark into the limit gets no handoff.
+
+An omp pane's card and header show the title as `omp · <title>`.
+
+### omp
+
+omp runs no Claude Code hooks. Konvoy's extension, `konvoy-omp.ts` next to the
+hook script, stands in for them: an omp pane's command gets
+`--extension <path>` added, so nothing needs installing in omp. Outside a
+Konvoy pane the extension does nothing. It writes the same lines to the
+pane's event file as the hook:
+
+| omp event | Konvoy event |
+|---|---|
+| `session_start`, `session_switch`, `session_branch` | `SessionStart`, with the session id once omp has written the chat |
+| `agent_start` | `UserPromptSubmit` |
+| `tool_approval_requested` | `PermissionRequest` |
+| `tool_execution_start` of the `ask` tool | `PreToolUse` as `AskUserQuestion`: question |
+| `plan_review_requested` | `PreToolUse` as `ExitPlanMode`: question |
+| `agent_end`, unless another run follows at once | `Stop` with the background jobs still running |
+| `session_shutdown` | `SessionEnd` |
+| `session_start`, `session_switch`, `session_branch`, `before_agent_start`, `before_provider_request` | (binds the session to the account's login, see "Logins") |
+
+The extension gets the account from Konvoy in the environment:
+`KONVOY_ACCOUNT_DIR`, `KONVOY_ACCOUNT_NAME`, `KONVOY_OMP_HANDOFF_AT` and
+`KONVOY_OMP_HANDOFF_MIN_TOKENS`.
+
+omp binds an extension to each of its subagents too; only the main session
+counts, and a dialog only when the session has the terminal UI. After a `Stop`
+with jobs (`bash` shows as shell, `task` as subagent) the extension checks
+them every 2 seconds, reports each change of the list, and an empty list once
+it has stayed empty for 4 seconds. Its config dir field stays empty, so an omp
+pane keeps its account.
+
+The title gives working as for Claude, and `!` also says that omp waits for
+the user, for the dialogs the extension does not hear of. Any other symbol
+after `!` means the dialog closed, answered or declined, so the keys that end
+a Claude dialog do not count in an omp pane. omp leaves the label out before
+the session has a title or folder; the pane keeps the title it had. A restart
+and a restore run `OmpCommand --extension <path> --resume <session id>`, with
+`--allow-home` in the home folder, which omp would otherwise swap for a temp
+folder.
+
+omp writes a session file only once the chat has its first answer, and
+`omp --resume` cannot find a chat before that. So the extension sends the
+session id only once the file exists (every event carries it from then on),
+and a `SessionStart` without one clears the pane's id: a new chat (`/new`)
+has nothing to continue yet. A restart or restore continues an omp chat only
+when its file is in `OmpDir/sessions`, and otherwise starts omp fresh.
 
 ## Programs
 
@@ -186,9 +282,14 @@ Copy, paste and search come from the embedded Konsole terminal.
 * **Conversation**: new chat (default), or continue one of the 15 latest
   chats in that folder, newest first, with their title and age. The list
   comes from the chosen account's `projects` folder (all accounts' before
-  one is chosen). A chat's title is its `/rename` name, else Claude's own
-  title, else its last prompt, read from the end of the chat file. Chats
-  already open in a pane are listed but greyed out.
+  one is chosen), or its `OmpDir/sessions` folder for omp. A chat's title is
+  its `/rename` name, else Claude's own title, else its last prompt, read
+  from the end of the chat file. An omp chat's title is the one omp keeps in
+  the first line of the session file, else its newest `title_change`, else
+  its last prompt. Chats already open in a pane are listed but greyed out.
+* **Harness**: a drop-down at the bottom, Claude Code or omp, for whichever
+  account is chosen. The config's `Harness` is selected first. A program greys
+  it out with the folder and the conversation.
 
 ## States
 
@@ -279,6 +380,9 @@ id.
 
 ### Hooks setup
 
+This is for Claude Code. omp needs no setup: Konvoy passes its extension on
+omp's command line (see "Harnesses").
+
 `konvoy --install-hooks` appends Konvoy's entries to every account's Claude
 Code `settings.json` (symlinked files once) and shows what it adds first. It
 never edits or removes other hooks, and Claude Code runs all hooks of an
@@ -367,14 +471,16 @@ row says from when the numbers are.
   for that account. The window shows `"resets": {"available": N,
   "expires_at": EPOCH}` as "★ 1 reset · expires 22 Oct 18:00".
 * The header says when the file itself has stopped updating.
+* omp panes report no numbers; an account's bars come from its Claude Code
+  panes.
 
 ## Closing and restoring
 
 * Closing a pane or the window asks first only while Claude works, waits
   for an answer or runs background tasks there. Middle click on a card or a header closes a pane.
 * On the next start Konvoy restores the panes with their order, slot sizes,
-  folders and accounts, and continues each chat with `--resume` and the
-  last session id the pane saw. A program pane starts its command anew. Focus mode, the current pane, the minimized
+  folders, accounts and harnesses, and continues each chat with `--resume`
+  and the last session id the pane saw. A program pane starts its command anew. Focus mode, the current pane, the minimized
   panes, the sidebar width and collapse and the window size come back too. The layout is saved
   a second after each change and on close, in `konvoystaterc` in the XDG
   state folder. A config given with `--config` keeps its own state next to
