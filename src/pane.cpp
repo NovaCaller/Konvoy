@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 
 namespace
 {
@@ -475,7 +476,7 @@ void Pane::releaseReservedShortcuts()
     }
 }
 
-QString Pane::launchCommand(const QString &resumeSession) const
+QString Pane::launchCommand(const QString &resumeSession, bool *resumes) const
 {
     QString command = m_account.commandFor(m_harness);
     if (isProgram()) {
@@ -492,8 +493,12 @@ QString Pane::launchCommand(const QString &resumeSession) const
     // Both take the session id: Claude Code the whole id, omp also a prefix. omp fails
     // on a session it never wrote (closed before its first answer) or has removed
     // since, so an omp pane only continues one that is there and else starts fresh.
-    if (!resumeSession.isEmpty() && (!isOmp() || Chats::ompSessionExists(m_account.ompDir, m_folder, resumeSession))) {
+    const bool resume = !resumeSession.isEmpty() && (!isOmp() || Chats::ompSessionExists(m_account.ompDir, m_folder, resumeSession));
+    if (resume) {
         command += QStringLiteral(" --resume ") + resumeSession;
+    }
+    if (resumes) {
+        *resumes = resume;
     }
     return command;
 }
@@ -592,8 +597,9 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
     // omp only now) does not start: its shell prints why, and the pane shows exited.
     // The chat stays for a restart.
     const bool refused = !isProgram() && check.state != HarnessCheck::State::Works;
-    const QString command = refused ? refusalCommand(check) : launchCommand(resumeSession);
-    if (!refused && !command.contains(QStringLiteral(" --resume "))) {
+    bool resumes = false;
+    const QString command = refused ? refusalCommand(check) : launchCommand(resumeSession, &resumes);
+    if (!refused && !resumes) {
         m_sessionId.clear();
     }
     // Konsole expands $VARIABLES in a program's arguments with Konvoy's own
@@ -622,14 +628,23 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
         vars.append({QByteArrayLiteral("KONVOY_OMP_HANDOFF_AT_7D"), QString::number(m_config->ompHandoffAt7d())});
         vars.append({QByteArrayLiteral("KONVOY_OMP_HANDOFF_MIN_TOKENS"), QString::number(m_config->ompHandoffMinTokens())});
     }
+    // Konvoy's own values (one it was started with, PI_CODING_AGENT_DIR for one) come
+    // back right after, for the next pane and for what Konvoy runs itself.
+    QList<std::optional<QByteArray>> previous;
     for (const auto &[name, value] : vars) {
+        previous.append(qEnvironmentVariableIsSet(name.constData()) ? std::optional<QByteArray>(qgetenv(name.constData())) : std::nullopt);
         qputenv(name.constData(), value.toLocal8Bit());
     }
     openEventFile();
     const QString helper = paneHelperPath();
     m_terminal->startProgram(helper, {helper});
-    for (const auto &[name, value] : vars) {
-        qunsetenv(name.constData());
+    for (qsizetype i = 0; i < vars.size(); ++i) {
+        const QByteArray &name = vars.at(i).first;
+        if (const std::optional<QByteArray> &value = previous.at(i)) {
+            qputenv(name.constData(), *value);
+        } else {
+            qunsetenv(name.constData());
+        }
     }
     m_launched = true;
     m_refused = refused;
@@ -1021,27 +1036,41 @@ void Pane::restartClaude()
         return;
     }
     m_restarting = true;
-    if (isOmp()) {
-        Omp::lookAgain(true);
+    // The terminal takes the keys afterwards unless they went elsewhere meanwhile.
+    const QPointer<QWidget> focus = window()->focusWidget();
+    const auto recheck = [this, focus] {
+        checkHarness(0, [this, focus](const HarnessCheck &check) {
+            m_restarting = false;
+            if (!m_terminal || m_state != PaneState::Exited) {
+                return;
+            }
+            QString command = check.works() ? launchCommand(m_sessionId) : refusalCommand(check);
+            if (m_refused) {
+                // The shell that printed the refusal started before the cause was fixed,
+                // and installing omp (or bun) changes the PATH its start files set. The
+                // pane's helper starts a fresh interactive shell, which reads them again,
+                // as at the pane's start; KONVOY_DIR and KONVOY_SHELL are still in this
+                // shell's environment. Plain words only, for any shell (fish too).
+                command = QStringLiteral(" exec env KONVOY_COMMAND=") + shellQuote(command) + QLatin1Char(' ') + shellQuote(paneHelperPath());
+            }
+            m_refused = !check.works();
+            m_terminal->sendInput(command + QLatin1Char('\n'));
+            if (window()->focusWidget() == focus) {
+                focusTerminal();
+            }
+        });
+    };
+    // An omp that was not found is looked for again, in the shell's PATH read anew;
+    // its answer is waited for here, not by the window.
+    if (isOmp() && Omp::lookAgain(true)) {
+        auto connection = std::make_shared<QMetaObject::Connection>();
+        *connection = connect(Omp::Notifier::instance(), &Omp::Notifier::shellAnswered, this, [connection, recheck] {
+            QObject::disconnect(*connection);
+            recheck();
+        });
+        return;
     }
-    checkHarness(0, [this](const HarnessCheck &check) {
-        m_restarting = false;
-        if (!m_terminal || m_state != PaneState::Exited) {
-            return;
-        }
-        QString command = check.works() ? launchCommand(m_sessionId) : refusalCommand(check);
-        if (m_refused) {
-            // The shell that printed the refusal started before the cause was fixed, and
-            // installing omp (or bun) changes the PATH its start files set. A fresh
-            // interactive shell reads them again, as at the pane's start (see
-            // paneHelperPath).
-            command = QStringLiteral(" exec \"${KONVOY_SHELL:-$SHELL}\" -i -c ")
-                + shellQuote(command + QStringLiteral("; exec \"${KONVOY_SHELL:-$SHELL}\" -i"));
-        }
-        m_refused = !check.works();
-        m_terminal->sendInput(command + QLatin1Char('\n'));
-        focusTerminal();
-    });
+    recheck();
 }
 
 bool Pane::canRestart() const

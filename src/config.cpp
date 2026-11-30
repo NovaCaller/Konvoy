@@ -93,8 +93,10 @@ void Config::loadAccounts()
             a.command = command.isEmpty() ? QStringLiteral("claude") : command;
             a.configDir = QDir::cleanPath(expandHome(configDir.isEmpty() ? QStringLiteral("~/.claude") : configDir));
         }
-        a.ompCommand = g.readEntry("OmpCommand", ompDefaultCommand);
-        a.ompDir = QDir::cleanPath(expandHome(g.readEntry("OmpDir", ompDefaultDir)));
+        const QString ompCommand = g.readEntry("OmpCommand", QString()).trimmed();
+        a.ompCommand = ompCommand.isEmpty() ? ompDefaultCommand : ompCommand;
+        const QString ompDir = g.readEntry("OmpDir", QString()).trimmed();
+        a.ompDir = QDir::cleanPath(expandHome(ompDir.isEmpty() ? ompDefaultDir : ompDir));
         const QString harness = g.readEntry("Harness", QString());
         if (!harness.isEmpty()) {
             a.harness = Harnesses::fromKey(harness);

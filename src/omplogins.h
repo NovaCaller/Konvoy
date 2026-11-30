@@ -48,8 +48,8 @@ namespace Omp
 {
 // The PATH of the user's interactive shell, which the panes run in. Konvoy's own PATH
 // often lacks the folder omp is installed in, ~/.bun/bin set in ~/.zshrc for one.
-// prefetch() asks the shell in the background; the first call that needs the answer
-// waits for it.
+// prefetch() asks the shell in the background. Until its first answer, a call that
+// needs it waits for it, up to five seconds; later lookups never wait.
 void prefetch(const QString &shell);
 // omp's absolute path, empty when neither Konvoy's PATH nor the shell's finds it.
 QString executable();
@@ -57,10 +57,26 @@ bool installed();
 // omp may have been installed since it was not found. Looks again in the PATH found
 // before; with askShell also asks the shell for its PATH anew, in the background, as
 // installing bun changes it and a slow shell may not have answered the first time.
-void lookAgain(bool askShell = false);
+// The PATH and omp found before stay until the shell answers. True while the shell is
+// asked: Notifier's shellAnswered() follows.
+bool lookAgain(bool askShell = false);
 // Konvoy's environment with the shell's PATH, for running omp: omp is a bun script and
 // needs to find bun too.
 QProcessEnvironment environment();
+
+class Notifier : public QObject
+{
+    Q_OBJECT
+public:
+    static Notifier *instance();
+
+Q_SIGNALS:
+    // The shell has told its PATH, or has failed to: executable() is up to date.
+    void shellAnswered();
+
+private:
+    explicit Notifier(QObject *parent = nullptr);
+};
 }
 
 // The Claude logins omp keeps in one agent dir, as `omp usage accounts --json` lists them.

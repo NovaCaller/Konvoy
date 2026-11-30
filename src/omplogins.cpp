@@ -11,6 +11,8 @@
 #include <QStandardPaths>
 #include <QTimer>
 
+#include <unistd.h>
+
 namespace
 {
 const QString provider = QStringLiteral("anthropic");
@@ -91,7 +93,8 @@ std::optional<Login> loginFromFile(const QString &path)
 
 struct ShellPath {
     QString shell;
-    QProcess *process = nullptr;
+    QProcess *process = nullptr; // the shell asked for its PATH
+    // path and omp are found. A lookup again keeps them until the shell answers.
     bool known = false;
     QStringList path;
     QString omp;
@@ -108,22 +111,69 @@ QStringList ownPath()
     return qEnvironmentVariable("PATH").split(QLatin1Char(':'), Qt::SkipEmptyParts);
 }
 
+// The shell has answered, or ended or was given up without an answer: the PATH and omp
+// are known.
+void takeShell(QProcess *process)
+{
+    ShellPath &s = shellPath();
+    if (s.process != process) {
+        return; // taken already
+    }
+    s.process = nullptr;
+    const QString out = QString::fromLocal8Bit(process->readAllStandardOutput());
+    process->deleteLater();
+    // Lines from the shell's start files may come first; the marked one is the PATH.
+    const qsizetype at = out.lastIndexOf(pathMarker);
+    const QStringList path =
+        at < 0 ? QStringList() : out.mid(at + pathMarker.size()).section(QLatin1Char('\n'), 0, 0).split(QLatin1Char(':'), Qt::SkipEmptyParts);
+    if (!path.isEmpty()) {
+        s.path = path;
+    } else if (s.known) {
+        qWarning("konvoy: could not read the PATH of %s again; keeping the one read before", qPrintable(s.shell));
+    } else {
+        qWarning("konvoy: could not read the PATH of %s; looking for omp in Konvoy's own PATH only", qPrintable(s.shell));
+        s.path = ownPath();
+    }
+    s.omp = QStandardPaths::findExecutable(QStringLiteral("omp"), s.path);
+    s.known = true;
+    Q_EMIT Omp::Notifier::instance()->shellAnswered();
+}
+
 void startShell()
 {
     ShellPath &s = shellPath();
-    if (s.process || s.known) {
+    if (s.process) {
         return;
     }
     if (s.shell.isEmpty()) {
         s.shell = qEnvironmentVariable("SHELL", QStringLiteral("/bin/sh"));
     }
-    s.process = new QProcess(QCoreApplication::instance());
-    s.process->setProgram(s.shell);
+    auto *process = new QProcess(QCoreApplication::instance());
+    s.process = process;
+    process->setProgram(s.shell);
     // As the panes start it: interactive, so it reads the files that set PATH.
-    s.process->setArguments({QStringLiteral("-i"), QStringLiteral("-c"), QStringLiteral("printf '\\n%1%s\\n' \"$PATH\"").arg(pathMarker)});
-    s.process->setStandardInputFile(QProcess::nullDevice());
-    s.process->setStandardErrorFile(QProcess::nullDevice());
-    s.process->start();
+    process->setArguments({QStringLiteral("-i"), QStringLiteral("-c"), QStringLiteral("printf '\\n%1%s\\n' \"$PATH\"").arg(pathMarker)});
+    process->setStandardInputFile(QProcess::nullDevice());
+    process->setStandardErrorFile(QProcess::nullDevice());
+    // In a session of its own: an interactive shell takes over the terminal Konvoy was
+    // started from, if any, for its own process group, and one killed for taking too
+    // long would leave the terminal to it.
+    process->setChildProcessModifier([] {
+        ::setsid();
+    });
+    QObject::connect(process, &QProcess::finished, process, [process] {
+        takeShell(process);
+    });
+    QObject::connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            takeShell(process);
+        }
+    });
+    // A shell that does not answer in time is given up.
+    QTimer::singleShot(shellTimeoutMs, process, [process] {
+        process->kill();
+    });
+    process->start();
 }
 
 const ShellPath &resolved()
@@ -139,24 +189,16 @@ const ShellPath &resolved()
         s.known = true;
         return s;
     }
+    // The first lookup only: a caller that needs the answer before the shell gave it
+    // waits for it.
     startShell();
-    s.process->waitForFinished(shellTimeoutMs);
-    const QString out = QString::fromLocal8Bit(s.process->readAllStandardOutput());
-    if (s.process->state() != QProcess::NotRunning) {
-        s.process->kill();
-        s.process->waitForFinished(500);
+    if (QProcess *process = s.process) {
+        if (!process->waitForFinished(shellTimeoutMs)) {
+            process->kill();
+            process->waitForFinished(500);
+        }
+        takeShell(process); // when it has not ended even so
     }
-    s.process->deleteLater();
-    s.process = nullptr;
-    // Lines from the shell's start files may come first; the marked one is the PATH.
-    const qsizetype at = out.lastIndexOf(pathMarker);
-    s.path = at < 0 ? QStringList() : out.mid(at + pathMarker.size()).section(QLatin1Char('\n'), 0, 0).split(QLatin1Char(':'), Qt::SkipEmptyParts);
-    if (s.path.isEmpty()) {
-        qWarning("konvoy: could not read the PATH of %s; looking for omp in Konvoy's own PATH only", qPrintable(s.shell));
-        s.path = ownPath();
-    }
-    s.omp = QStandardPaths::findExecutable(QStringLiteral("omp"), s.path);
-    s.known = true;
     return s;
 }
 }
@@ -186,8 +228,9 @@ std::optional<Login> claude(const Account &account)
         return std::nullopt;
     }
     // Claude Code keeps it in the config dir, or next to it for the default ~/.claude.
+    // Compared as written, symlinks not followed, as Konvoy's omp extension does.
     QStringList files{account.configDir + QStringLiteral("/.claude.json")};
-    if (QDir(account.configDir) == QDir(QDir::homePath() + QStringLiteral("/.claude"))) {
+    if (QDir::cleanPath(account.configDir) == QDir::cleanPath(QDir::homePath() + QStringLiteral("/.claude"))) {
         files.append(QDir::homePath() + QStringLiteral("/.claude.json"));
     }
     for (const QString &file : std::as_const(files)) {
@@ -229,6 +272,17 @@ bool ompLoginIgnored(const Account &account)
 
 namespace Omp
 {
+Notifier::Notifier(QObject *parent)
+    : QObject(parent)
+{
+}
+
+Notifier *Notifier::instance()
+{
+    static Notifier *notifier = new Notifier(QCoreApplication::instance());
+    return notifier;
+}
+
 void prefetch(const QString &shell)
 {
     ShellPath &s = shellPath();
@@ -253,24 +307,27 @@ bool installed()
     return !executable().isEmpty();
 }
 
-void lookAgain(bool askShell)
+bool lookAgain(bool askShell)
 {
     ShellPath &s = shellPath();
+    if (s.process) {
+        return true; // the shell is being asked
+    }
     if (!s.known || !s.omp.isEmpty()) {
-        return; // still looking, or found
+        return false; // not looked for yet, or found
     }
     const QString own = QStandardPaths::findExecutable(QStringLiteral("omp"));
     if (!own.isEmpty()) {
         s.omp = own;
         s.path = ownPath();
-        return;
+        return false;
     }
     s.omp = QStandardPaths::findExecutable(QStringLiteral("omp"), s.path);
     if (s.omp.isEmpty() && askShell) {
-        s.known = false;
-        s.path.clear();
         startShell();
+        return s.process != nullptr;
     }
+    return false;
 }
 
 QProcessEnvironment environment()

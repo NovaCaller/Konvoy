@@ -118,6 +118,7 @@ QString readOmpTitle(const QString &path)
 }
 
 // A path below root, relative to it ("" for root itself), or nothing when outside.
+// Like omp's isRelativeWithin, a relative part starting with ".." counts as outside.
 std::optional<QString> relativeWithin(const QString &root, const QString &path)
 {
     if (root.isEmpty()) {
@@ -127,7 +128,11 @@ std::optional<QString> relativeWithin(const QString &root, const QString &path)
         return QString();
     }
     if (path.startsWith(root + QLatin1Char('/'))) {
-        return path.mid(root.size() + 1);
+        const QString relative = path.mid(root.size() + 1);
+        if (relative.startsWith(QLatin1String(".."))) {
+            return std::nullopt;
+        }
+        return relative;
     }
     return std::nullopt;
 }

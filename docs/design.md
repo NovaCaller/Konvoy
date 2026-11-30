@@ -79,11 +79,13 @@ factory default, listed first.
   added in `~/.zshrc`). So when Konvoy does not find `omp` itself, it asks the
   user's interactive shell for its PATH once at start, in the background, as
   the panes would run it, and runs omp with that PATH (omp is a bun script and
-  needs to find bun too).
+  needs to find bun too). Detection and the login check run `omp` itself, not
+  `OmpCommand`, so `omp` must be on Konvoy's PATH or the login shell's;
+  `OmpCommand` only changes what the pane runs.
 
 | | Claude Code | omp |
 |---|---|---|
-| Command | `Command` | `OmpCommand`, `omp` by default |
+| Command | `Command` | `OmpCommand`, `omp` by default (only what the pane runs; `omp` must still be on the PATH) |
 | Chats | `ConfigDir/projects` | `OmpDir/sessions`, `OmpDir` is `~/.omp/agent` by default; for that default `$XDG_DATA_HOME/omp/sessions` once `omp config init-xdg` made `$XDG_DATA_HOME/omp` |
 | Process | `claude` | `omp` (omp renames itself from `bun` at start) |
 | Title | `◐`/`◑` while working, `✳` otherwise | `π ⠋ label` while working, `π > label` on your turn, `π ! label` while it waits for you |
@@ -125,8 +127,10 @@ from `--open` and a restart do not start omp: the pane's shell prints the
 reason and the pane shows exited. Restart checks again, and looks for omp
 again in a fresh run of the shell, so an omp installed since is found; it
 starts omp in a fresh interactive shell too (`exec $SHELL -i -c ...`), which
-reads the PATH its start files set now. The dialog and `--open` only look in
-the PATH found before, so they never wait for the shell.
+reads the PATH its start files set now. Restart's lookup does not make it
+wait. The dialog and `--open` look in the PATH found before; only the first
+lookup at start can make them wait, up to about 5 s, when they need the
+answer before the shell has replied.
 
 The check runs `PI_CODING_AGENT_DIR=<OmpDir> omp usage accounts --json`, which
 lists omp's logins (`{"accounts": [{"provider", "identityKey", "orgName"}]}`)
@@ -397,7 +401,9 @@ Copy, paste and search come from the embedded Konsole terminal.
   harness shows that single entry, greyed out. omp's logins are read in the
   background when the dialog opens; until they are in, an omp choice says
   "Checking omp's logins…" and Open waits. The result only changes a
-  drop-down the user has not touched: a choice made by hand stays. A refused
+  drop-down the user has not touched: a choice made by hand stays while
+  that harness can start (a refused one falls back to the preferred
+  harness). A refused
   entry is greyed with the reason below. A program greys the drop-down out
   with the folder and the conversation.
 

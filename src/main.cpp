@@ -15,6 +15,8 @@
 #include <QTextStream>
 #include <QTimer>
 
+#include <algorithm>
+
 namespace
 {
 // A Konvoy started from inside a Claude Code session (or any shell that ran one)
@@ -62,14 +64,28 @@ int printOmpLogins(const Config &config)
         }
         for (const Login &login : logins->logins) {
             QStringList users;
+            QStringList ambiguous;
             for (const Account &account : config.accounts()) {
                 const std::optional<Login> named = Logins::named(account);
-                if (account.ompDir == dir && named && named->matches(login)) {
-                    users.append(QStringLiteral("%1 (%2)").arg(account.key, account.name));
+                if (account.ompDir != dir || !named || !named->matches(login)) {
+                    continue;
                 }
+                // Harnesses::check refuses an OmpLogin matching more than one login (a bare email with several organizations).
+                const qsizetype matching = std::count_if(logins->logins.cbegin(), logins->logins.cend(), [&named](const Login &other) {
+                    return named->matches(other);
+                });
+                const QString who = QStringLiteral("%1 (%2)").arg(account.key, account.name);
+                (matching > 1 ? ambiguous : users).append(who);
+            }
+            QStringList notes;
+            if (!users.isEmpty()) {
+                notes.append(QStringLiteral("used by ") + users.join(QStringLiteral(", ")));
+            }
+            for (const QString &who : std::as_const(ambiguous)) {
+                notes.append(QStringLiteral("OmpLogin of %1 matches several: add |org:<id>").arg(who));
             }
             out << "\n# " << (login.orgName.isEmpty() ? QStringLiteral("organization without a name") : login.orgName) << ", "
-                << (users.isEmpty() ? QStringLiteral("no account uses it") : QStringLiteral("used by ") + users.join(QStringLiteral(", "))) << "\n";
+                << (notes.isEmpty() ? QStringLiteral("no account uses it") : notes.join(QStringLiteral("; "))) << "\n";
             out << "OmpLogin=" << login.ompLoginText() << "\n";
         }
     }

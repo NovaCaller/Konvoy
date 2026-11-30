@@ -100,10 +100,23 @@ omp session runs on its account's login only, the account's Claude Code login
 or else its `OmpLogin`, so log in to each account once in omp with `/login`.
 `konvoy --omp-logins` prints a ready `OmpLogin` line for each login omp has.
 
-Konvoy sends no requests of its own. omp sessions report the numbers omp
-already has for their login. For Claude Code, the usage numbers are the ones it
-hands to its status line after every answer. To pass them on, add these two
-lines to your status line script.
+If you use omp only, change the copied example first: as it is, its account
+runs `claude`, and Claude Code is offered for every account that is not
+omp-only, so its panes fail with `claude: command not found`. An account is
+omp-only when it has an `OmpLogin` and neither `ConfigDir` nor `Command`: drop
+those two lines and add the `OmpLogin` line from `konvoy --omp-logins`. Or keep
+them and set `Harness=omp` for the account. Before that, log in once by running
+`omp` outside Konvoy and typing `/login`; when the account sets `OmpDir`, run
+it as `PI_CODING_AGENT_DIR=<OmpDir> omp`.
+
+The usage helper and the window send no requests of their own. The omp
+extension does: it starts the handoff compactions, which are model requests on
+the account's login, and its usage reports can make omp refresh its usage
+numbers. The login check runs `omp usage accounts`, which revalidates omp's
+credentials and can reach an auth broker if one is configured. omp sessions
+report the numbers omp has for their login. For Claude Code, the usage numbers
+are the ones it hands to its status line after every answer. To pass them on,
+add these two lines to your status line script.
 
 ```sh
 input=$(cat)

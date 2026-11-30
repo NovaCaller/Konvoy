@@ -6,7 +6,9 @@
 #   Command    what the pane's shell runs to start Claude Code
 #              (a binary, a wrapper script or a shell function)
 #   ConfigDir  the account's CLAUDE_CONFIG_DIR, ~/.claude for the default one
-#   OmpCommand optional, what the pane's shell runs to start omp, omp by default
+#   OmpCommand optional, what the pane's shell runs to start omp, omp by default.
+#              omp itself must still be on Konvoy's PATH or the login shell's:
+#              finding omp and checking its logins run omp, not OmpCommand.
 #   OmpDir     optional, omp's agent folder, whose sessions folder holds omp's
 #              chats, ~/.omp/agent by default. Konvoy runs omp with
 #              PI_CODING_AGENT_DIR set to it.
@@ -41,7 +43,8 @@ ConfigDir=~/.claude
 # ConfigDir=~/.claude-work
 #
 # An omp pane runs on the account's login only: the Claude login in
-# ConfigDir's .claude.json, else OmpLogin. omp needs that login too: log in to
+# ~/.claude.json for the default ~/.claude (else <ConfigDir>/.claude.json),
+# else OmpLogin. omp needs that login too: log in to
 # it once with /login in omp. omp keeps all its logins together; Konvoy picks
 # the account's for each pane, and starts no omp without it.
 #
@@ -96,6 +99,6 @@ Pinned=~/projects/app,~/projects/site
 
 [Usage]
 # The usage helper runs while Konvoy does. It sends no requests and only reads
-# what Claude Code reports (see docs/design.md, "Usage block").
+# what Claude Code and omp panes report (see docs/design.md, "Usage block").
 #   ExtraCommand   optional, prints extra fields per account as JSON
 #   ExtraInterval  seconds between two runs of the extra command, 900 by default
