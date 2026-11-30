@@ -380,6 +380,28 @@ export default function konvoy(pi: ExtensionAPI): void {
 		usageTimer.unref?.();
 	};
 
+	// ------------------------------------------------------------------ busy title
+
+	// omp's title stays still during a compaction, so Konvoy would show the pane idle.
+	// A hold puts omp's static working form in the title until it is released; holds
+	// nest (a handoff is a compaction too), and the last release gives the title back.
+	let busyHolds = 0;
+	const holdBusy = (ctx: ExtensionContext): void => {
+		if (busyHolds++ === 0) ctx.ui.setTitle(`π : ${ctx.sessionManager.getSessionName() || path.basename(ctx.cwd)}`);
+	};
+	const releaseBusy = (ctx: ExtensionContext): void => {
+		if (busyHolds === 0) return;
+		if (--busyHolds === 0) ctx.ui.setTitle(""); // gives the title back to omp
+	};
+	// A /compact typed by hand. omp tells extensions only of its success, so a failed
+	// one holds until the next input or run.
+	let manualCompactHeld = false;
+	const releaseManualCompact = (ctx: ExtensionContext): void => {
+		if (!manualCompactHeld) return;
+		manualCompactHeld = false;
+		releaseBusy(ctx);
+	};
+
 	// ------------------------------------------------------------------ handoff
 
 	const handoffAt = Number(process.env.KONVOY_OMP_HANDOFF_AT ?? "90");
@@ -440,6 +462,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 	let runs = 0;
 	pi.on("agent_start", (_event, ctx) => {
 		if (!ownSession(ctx)) return;
+		releaseManualCompact(ctx);
 		runs++;
 		stopWatching();
 		write(ctx, "UserPromptSubmit");
@@ -454,6 +477,25 @@ export default function konvoy(pi: ExtensionAPI): void {
 	});
 	pi.on("plan_review_requested", (_event, ctx) => {
 		if (showsDialog(ctx)) write(ctx, "PreToolUse", "ExitPlanMode");
+	});
+
+	pi.on("input", (event, ctx) => {
+		if (!ownSession(ctx)) return;
+		releaseManualCompact(ctx);
+		if (/^\/compact(\s|$)/.test(event.text.trim())) {
+			manualCompactHeld = true;
+			holdBusy(ctx);
+		}
+	});
+	pi.on("session_compact", (_event, ctx) => {
+		if (ownSession(ctx)) releaseManualCompact(ctx);
+	});
+	// Automatic compactions: at a threshold, on overflow, and while idle.
+	pi.on("auto_compaction_start", (_event, ctx) => {
+		if (ownSession(ctx)) holdBusy(ctx);
+	});
+	pi.on("auto_compaction_end", (_event, ctx) => {
+		if (ownSession(ctx)) releaseBusy(ctx);
 	});
 
 	pi.on("agent_end", (event, ctx) => {
@@ -481,6 +523,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 
 	pi.on("session_shutdown", (_event, ctx) => {
 		if (!ownSession(ctx)) return;
+		releaseManualCompact(ctx);
 		stopWatching();
 		if (usageTimer) clearInterval(usageTimer);
 		usageTimer = undefined;
