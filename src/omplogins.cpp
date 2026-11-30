@@ -393,7 +393,9 @@ void OmpLoginCheck::take(const QString &ompDir, QProcess *process)
         }
     }
     m_results.insert(ompDir, out);
-    Q_EMIT finished(ompDir);
+    // Queued: a start that fails at once ends here inside request(), before its caller
+    // returned and connected. The result is stored now, so wait() needs no event loop.
+    QMetaObject::invokeMethod(this, [this, ompDir] { Q_EMIT finished(ompDir); }, Qt::QueuedConnection);
 }
 
 // ---------------------------------------------------------------- Harnesses

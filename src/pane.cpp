@@ -618,7 +618,8 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
         vars.append({QByteArrayLiteral("KONVOY_ACCOUNT_NAME"), m_account.name});
         vars.append({QByteArrayLiteral("KONVOY_ACCOUNT_KEY"), m_account.key});
         vars.append({QByteArrayLiteral("KONVOY_OMP_LOGIN"), m_account.ompLogin});
-        vars.append({QByteArrayLiteral("KONVOY_OMP_HANDOFF_AT"), QString::number(m_config->ompHandoffAt())});
+        vars.append({QByteArrayLiteral("KONVOY_OMP_HANDOFF_AT_5H"), QString::number(m_config->ompHandoffAt5h())});
+        vars.append({QByteArrayLiteral("KONVOY_OMP_HANDOFF_AT_7D"), QString::number(m_config->ompHandoffAt7d())});
         vars.append({QByteArrayLiteral("KONVOY_OMP_HANDOFF_MIN_TOKENS"), QString::number(m_config->ompHandoffMinTokens())});
     }
     for (const auto &[name, value] : vars) {
@@ -686,10 +687,16 @@ void Pane::setCaption(const QString &caption)
         const QRegularExpressionMatch match = ompTitlePattern().match(trimmed);
         if (!match.hasMatch()) {
             // The label only. Without the symbols the state comes from the extension's
-            // events alone, as for a Claude pane without titles.
+            // events alone, as for a Claude pane without titles. Konvoy's extension
+            // shows omp's working form while omp compacts, also with titleState off,
+            // so a spin it showed ends here.
             const QRegularExpressionMatch plain = ompPlainTitlePattern().match(trimmed);
             if (plain.hasMatch()) {
                 takeTitle(plain.captured(1).trimmed());
+                if (m_animating) {
+                    stopSpinning();
+                    recompute();
+                }
             }
             return;
         }
@@ -733,6 +740,7 @@ void Pane::setCaption(const QString &caption)
                 m_dialogAt = now;
             }
             m_seen = false;
+            m_quietSpin = false; // a dialog is no compaction
         } else if (first != QLatin1Char('!') && Theme::needsYou(m_hookState) && now - m_dialogAt >= 1500) {
             m_hookState = PaneState::Idle;
             m_seen = true;
@@ -747,15 +755,36 @@ void Pane::setCaption(const QString &caption)
         const bool lateDialog = Theme::needsYou(m_hookState) && now - m_dialogAt < 1500;
         // Background stays too. Every turn starts with UserPromptSubmit, so a spin
         // without one is a /compact or the late report of the turn that just ended,
-        // and the tasks still run when it stops.
+        // and the tasks still run when it stops. Out of a turn the state before it
+        // comes back when it stops: a compaction nobody asked for is no turn done.
+        const bool quiet = isOmp() && (m_hookState == PaneState::Idle || m_hookState == PaneState::Done || m_hookState == PaneState::Starting);
+        if (quiet && !m_quietSpin) {
+            m_quietSpin = true;
+            m_quietState = m_hookState;
+            m_quietSeen = m_seen;
+        }
         if (!lateDialog && m_hookState != PaneState::Background) {
             m_hookState = PaneState::Working;
         }
         m_seen = false;
     }
-    m_animating = animating;
+    if (animating) {
+        m_animating = true;
+    } else if (m_animating) {
+        stopSpinning();
+    }
     takeTitle(title);
     recompute();
+}
+
+void Pane::stopSpinning()
+{
+    m_animating = false;
+    if (m_quietSpin) {
+        m_quietSpin = false;
+        m_hookState = m_quietState;
+        m_seen = m_quietSeen;
+    }
 }
 
 void Pane::takeTitle(const QString &title)
@@ -812,6 +841,7 @@ void Pane::applyEvent(const QStringList &fields)
     const QString session = fields.value(2);
     const QString tool = fields.value(3);
     const QString type = fields.value(4);
+    m_quietSpin = false; // the event says what the pane does now
     // omp's extension sends the id only once omp has written the chat, and a
     // SessionStart without one means a new chat with nothing to continue yet (/new).
     const bool clears = isOmp() && event == QLatin1String("SessionStart") && session.isEmpty();

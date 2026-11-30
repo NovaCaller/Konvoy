@@ -149,6 +149,7 @@ private:
     void adoptSession();
     void setCaption(const QString &caption);
     void takeTitle(const QString &title);
+    void stopSpinning();
     void setState(PaneState state);
     void watchClaude();
     void watchProgram();
@@ -193,6 +194,12 @@ private:
     qint64 m_workingSince = 0;   // when it last started spinning
     qint64 m_promptAt = 0;       // last UserPromptSubmit
     bool m_seen = true;          // false from a new turn until the user looks
+    // A spin that began outside a turn (omp compacting, or a handoff by Konvoy's
+    // extension): the state before it, which comes back when it stops unless an
+    // event came in meanwhile.
+    bool m_quietSpin = false;
+    PaneState m_quietState = PaneState::Idle;
+    bool m_quietSeen = true;
     bool m_exited = false;
     qint64 m_lastEventAt = 0;
     qint64 m_dialogAt = 0;       // when the last permission or question hook ran

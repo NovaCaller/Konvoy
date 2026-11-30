@@ -247,9 +247,14 @@ void Config::setColumns(int columns)
     g.sync();
 }
 
-int Config::ompHandoffAt() const
+int Config::ompHandoffAt5h() const
 {
-    return qBound(0, m_config->group(QStringLiteral("Omp")).readEntry("HandoffAt", 90), 100);
+    return qBound(0, m_config->group(QStringLiteral("Omp")).readEntry("HandoffAt5h", 95), 100);
+}
+
+int Config::ompHandoffAt7d() const
+{
+    return qBound(0, m_config->group(QStringLiteral("Omp")).readEntry("HandoffAt7d", 99), 100);
 }
 
 int Config::ompHandoffMinTokens() const

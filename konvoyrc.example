@@ -81,10 +81,13 @@ ConfigDir=~/.claude
 # login runs out, a long chat is handed off (omp's handoff compaction) while
 # its cache is still warm, so it is not sent again in full when the window
 # resets or the chat moves to another account.
-#   HandoffAt         percent of the login's 5 hour or 7 day window, 90 by
-#                     default; 0 never hands off
+#   HandoffAt5h       percent of the login's 5 hour window, 95 by default;
+#                     0 never hands off for it
+#   HandoffAt7d       percent of the login's 7 day window, 99 by default;
+#                     0 never hands off for it
 #   HandoffMinTokens  only chats at least this long, 100000 by default
-HandoffAt=90
+HandoffAt5h=95
+HandoffAt7d=99
 HandoffMinTokens=100000
 
 [Folders]

@@ -1,7 +1,7 @@
 /**
  * Konvoy's extension for omp. Konvoy adds `--extension <this file>` to an omp pane's
  * command. Outside a Konvoy pane (KONVOY_PANE unset), or when Konvoy is gone, it does
- * nothing. It does four things:
+ * nothing. It does five things:
  *
  * 1. Events. It tells Konvoy what the session is doing, as Konvoy's hook does for
  *    Claude Code; omp runs no Claude Code hooks. It appends one line per event to the
@@ -21,11 +21,22 @@
  *
  * 3. Handoff. A prompt cache belongs to one login and lasts at most an hour, so a long
  *    chat that waits out a limit, or moves to another account, is sent again in full.
- *    Once the login has used KONVOY_OMP_HANDOFF_AT percent of its 5 hour or 7 day
- *    window and the chat holds at least KONVOY_OMP_HANDOFF_MIN_TOKENS tokens, the
- *    extension runs omp's handoff compaction after the turn, while the login still
- *    serves and its cache is warm. What is sent again later is the handoff document
- *    and the latest messages.
+ *    Once the login has used KONVOY_OMP_HANDOFF_AT_5H percent of its 5 hour window or
+ *    KONVOY_OMP_HANDOFF_AT_7D percent of its 7 day window and the chat holds at least
+ *    KONVOY_OMP_HANDOFF_MIN_TOKENS tokens, the
+ *    extension runs omp's handoff compaction after the turn, also in the middle of a
+ *    run, while the login still serves and its cache is warm. omp writes the handoff
+ *    in the background and applies it between two turns. What is sent again later is
+ *    the handoff document and the latest messages. The numbers come from the
+ *    rate-limit headers of the latest answer, else omp's usage report; a login that
+ *    has already hit its limit gets no handoff, which would be refused too. Subagents
+ *    (task tool, vibe workers) are checked alike, except after the answer that ends
+ *    their run: a task subagent is done then. A session that ends no turn, as it
+ *    waits for its subagents, its background jobs or its user, or runs a long tool
+ *    call, is checked once the window shows past the mark in an answer of any session
+ *    of the omp process, or in omp's usage report. The pane then also tells the user,
+ *    once per window, also when no chat is long enough for a handoff, and once more
+ *    when the window is used up.
  *
  * 4. Usage. After each turn and every 5 minutes it writes the login's 5 hour and 7 day
  *    windows and saved resets as the pane's report for Konvoy's usage helper, as
@@ -53,9 +64,17 @@ const USAGE_EVERY_MS = 5 * 60_000;
 // check. They are usually cached; a fetch that hangs must not keep the pane working.
 const USAGE_WAIT_MS = 5000;
 
-// omp's provider id for Claude, and the windows of a Claude login that block it.
+// omp's provider id for Claude, and the windows of a Claude login that block it: omp's
+// id of each, its name in the rate-limit headers of a Claude answer, and its name for
+// the user.
 const PROVIDER = "anthropic";
-const WINDOW_LIMITS = ["anthropic:5h", "anthropic:7d"];
+const WINDOWS = [
+	{ id: "anthropic:5h", header: "5h", label: "5 hour" },
+	{ id: "anthropic:7d", header: "7d", label: "7 day" },
+];
+// The rate-limit headers of an answer this old count as absent: the handoff check then
+// reads omp's usage report.
+const HEADERS_FRESH_MS = 2 * 60_000;
 
 const lower = (value: unknown): string => (typeof value === "string" ? value.trim().toLowerCase() : "");
 
@@ -125,7 +144,7 @@ function usedFraction(amount: Amount | undefined): number | undefined {
 interface Report {
 	provider: string;
 	metadata?: Record<string, unknown>;
-	limits: { id: string; amount: Amount; window?: { label?: string; resetsAt?: number } }[];
+	limits: { id: string; amount: Amount; status?: string; window?: { resetsAt?: number } }[];
 	resetCredits?: {
 		availableCount?: number;
 		credits?: { expiresAt?: string; remainingCount?: number; status?: string }[];
@@ -144,17 +163,90 @@ export function loginReport<R extends Report>(reports: readonly R[] | null | und
 	});
 }
 
-// The 5 hour or 7 day window of a report once `mark` percent of it is used, with a key
-// that changes when the window resets.
-export function windowPastMark(report: Report | undefined, mark: number): { key: string; label: string; percent: number } | undefined {
-	for (const limit of report?.limits ?? []) {
-		if (!WINDOW_LIMITS.includes(limit.id)) continue;
-		const used = usedFraction(limit.amount);
-		if (used !== undefined && used * 100 >= mark) {
-			return { key: `${limit.id}|${limit.window?.resetsAt ?? ""}`, label: limit.window?.label ?? limit.id, percent: Math.round(used * 100) };
-		}
+// One window of a login: omp's id, percent used, the reset in epoch milliseconds where
+// known, and whether it is used up, which blocks the login until the reset.
+export interface LimitWindow {
+	id: string;
+	percent: number;
+	resetsAt: number | undefined;
+	exhausted: boolean;
+}
+
+// The login's windows in its usage report.
+export function reportWindows(report: Report): LimitWindow[] {
+	const windows: LimitWindow[] = [];
+	for (const { id } of WINDOWS) {
+		const limit = report.limits.find(entry => entry.id === id);
+		const used = usedFraction(limit?.amount);
+		if (!limit || used === undefined) continue;
+		const resetsAt = limit.window?.resetsAt;
+		windows.push({ id, percent: used * 100, resetsAt: typeof resetsAt === "number" ? resetsAt : undefined, exhausted: limit.status === "exhausted" || used >= 1 });
 	}
-	return undefined;
+	return windows;
+}
+
+// The login's windows in the rate-limit headers of a Claude answer, read as omp's
+// parseClaudeRateLimitHeaders reads them: anthropic-ratelimit-unified-<5h|7d>-utilization
+// is the fraction used, -reset the reset in epoch seconds. omp hands extensions the
+// header names in lower case.
+export function headerWindows(headers: Readonly<Record<string, string>> | undefined): LimitWindow[] {
+	const windows: LimitWindow[] = [];
+	for (const { id, header } of WINDOWS) {
+		const used = headerNumber(headers?.[`anthropic-ratelimit-unified-${header}-utilization`]);
+		if (used === undefined) continue;
+		const reset = headerNumber(headers?.[`anthropic-ratelimit-unified-${header}-reset`]);
+		windows.push({ id, percent: used * 100, resetsAt: reset !== undefined && reset > 0 ? reset * 1000 : undefined, exhausted: used >= 1 });
+	}
+	return windows;
+}
+
+// A header's number, as omp's toNumber reads it.
+function headerNumber(text: string | undefined): number | undefined {
+	if (!text?.trim()) return undefined;
+	const value = Number(text);
+	return Number.isFinite(value) ? value : undefined;
+}
+
+// Names a window until it resets: its id and its reset to the minute. The headers and
+// omp's usage report can give the same reset a second apart, and resets fall on whole
+// minutes.
+export function windowKey(window: LimitWindow): string {
+	return `${window.id}|${window.resetsAt === undefined ? "" : Math.round(window.resetsAt / 60_000)}`;
+}
+
+// The reset of each window as the headers or omp's usage report last gave it, for the
+// whole omp process.
+const knownResets = new Map<string, number>();
+
+// The windows, each with its reset: one shown without it (omp's report leaves it out
+// at times) takes the one known for it while that lies ahead, so a window has one key
+// whichever source shows it.
+export function withKnownResets(windows: readonly LimitWindow[], now = Date.now(), known = knownResets): LimitWindow[] {
+	return windows.map(window => {
+		if (window.resetsAt !== undefined) {
+			if (window.resetsAt > now) known.set(window.id, window.resetsAt);
+			return window;
+		}
+		const reset = known.get(window.id);
+		return reset !== undefined && reset > now ? { ...window, resetsAt: reset } : window;
+	});
+}
+
+// What the login's windows call for: the first one used up, which blocks the login
+// until it resets (a handoff would be refused as well), else the first one past its
+// mark in `marks` (percent by window id; a window without a mark above 0 has none).
+export function windowPastMark(windows: readonly LimitWindow[], marks: Readonly<Record<string, number>>): LimitWindow | undefined {
+	return windows.find(window => window.exhausted) ?? windows.find(window => (marks[window.id] ?? 0) > 0 && window.percent >= marks[window.id]);
+}
+
+// The login's windows with `trigger`, a window that showed past the mark elsewhere (in
+// another session's answer, or in omp's usage report), in place of the same window
+// where it shows more of it used: this session's view may lag behind.
+export function withTrigger(windows: readonly LimitWindow[], trigger: LimitWindow | undefined): readonly LimitWindow[] {
+	if (!trigger) return windows;
+	const same = windows.find(window => window.id === trigger.id);
+	if (!same) return [...windows, trigger];
+	return same.percent >= trigger.percent ? windows : windows.map(window => (window === same ? trigger : window));
 }
 
 // One window of a report as Konvoy's usage helper takes it: percent used, and the reset
@@ -180,6 +272,51 @@ export function savedResets(report: Report, now = Date.now()): { available: numb
 	}
 	return { available: Math.max(0, Math.trunc(credits.availableCount)), expires_at: soonest === undefined ? null : Math.round(soonest / 1000) };
 }
+
+// A field of a value read from omp's events or session entries, whose shapes the
+// extension does not import; undefined where there is none.
+const field = (value: unknown, key: string): unknown => (value !== null && typeof value === "object" ? Reflect.get(value, key) : undefined);
+
+// What an answer says about the login: "limited" for a 429 (the login has hit its
+// limit), "served" for one that went through, undefined for one cut short or failed
+// otherwise.
+export function answerOutcome(message: unknown): "limited" | "served" | undefined {
+	if (field(message, "role") !== "assistant") return undefined;
+	const stop = field(message, "stopReason");
+	if (stop === "aborted") return undefined;
+	if (stop !== "error") return "served";
+	// omp keeps the HTTP status of a failed request; the text covers one it left out.
+	if (field(message, "errorStatus") === 429) return "limited";
+	const error = field(message, "errorMessage");
+	return typeof error === "string" && /\b429\b|rate_limit_error/.test(error) ? "limited" : undefined;
+}
+
+// Whether an answer calls tools; one that calls none ends its run.
+const callsTools = (message: unknown): boolean => {
+	const content = field(message, "content");
+	return Array.isArray(content) && content.some(block => field(block, "type") === "toolCall");
+};
+
+// State of the whole omp process. omp imports the extension once and binds it to the
+// main session and to each subagent anew (task tool, vibe workers, a revived one too),
+// so all of them share what follows, and all of them use the pane's one login. A
+// subagent in a worktree of its own loads the extension anew, as a module apart, and
+// keeps state of its own.
+
+// The login's windows from the rate-limit headers of the latest Claude answer, when
+// they came, and the login.
+let latestHeaders: { at: number; login: Login; windows: LimitWindow[] } | undefined;
+// Session and window (with its reset time) of each handoff done: one per window. A
+// handoff that failed is tried again after the session's next turn.
+const handedOff = new Set<string>();
+// Each session's handoff check for a window past the mark that shows outside its
+// turns, and the session and window of each handoff tried, which spends the check:
+// one per window.
+const checks = new Map<string, (window: LimitWindow) => void>();
+const prompted = new Set<string>();
+// Windows the pane told the user of, past the mark or used up, and how it tells.
+const noticed = new Set<string>();
+let notice: ((window: LimitWindow) => void) | undefined;
 
 export default function konvoy(pi: ExtensionAPI): void {
 	const pane = process.env.KONVOY_PANE;
@@ -306,10 +443,11 @@ export default function konvoy(pi: ExtensionAPI): void {
 	};
 
 	// Each session restricts itself before its first request: the main session when it
-	// starts or switches, a subagent (which inherits no restriction) when its first run
-	// or request begins. Side requests use the main session's id. A login that cannot be
-	// found leaves the session no Claude login, and is looked for again at its next run
-	// or request, so a /login in the pane takes effect without a restart.
+	// starts or switches, a subagent when omp starts it (omp sends a subagent its own
+	// session_start). Requests for a session (the handoff document too) use its id. A
+	// login that cannot be found leaves the session no Claude login, and is looked for
+	// again at its next run or request, so a /login in the pane takes effect without a
+	// restart.
 	const bind = (ctx: ExtensionContext): void => {
 		if (!fromKonvoy) return;
 		if (ompLoginIgnored) {
@@ -346,13 +484,17 @@ export default function konvoy(pi: ExtensionAPI): void {
 	// Written only when the numbers changed, and only while the pane is open: Konvoy
 	// removes the event file and the report when it closes the pane, so a report that
 	// comes in after that is dropped. "as_of" is when omp fetched the numbers, which
-	// may be minutes before this report.
+	// may be minutes before this report. Returns the login's windows in the report.
 	const paneOpen = (): boolean => fs.existsSync(file) && fs.existsSync(reportDir);
-	const reportUsage = async (ctx: ExtensionContext): Promise<void> => {
-		if (!accountKey || !login || !paneOpen()) return;
-		const reports = await ctx.modelRegistry.authStorage.usage.reports({ provider: PROVIDER });
+	const reportUsage = async (ctx: ExtensionContext): Promise<LimitWindow[]> => {
+		if (!accountKey || !login || !paneOpen()) return [];
+		// omp's own sessions ask with the provider's base URL, and omp merges the
+		// rate-limit headers of their answers into that entry, at most once a minute.
+		// Asked without it, omp keeps a separate entry for the extension, up to 5 minutes
+		// old, and fetches it apart.
+		const reports = await ctx.modelRegistry.authStorage.usage.reports({ provider: PROVIDER, baseUrlResolver: provider => ctx.modelRegistry.getProviderBaseUrl(provider) });
 		const report = loginReport(reports as (Report & { fetchedAt?: number })[] | null, login);
-		if (!report || !paneOpen()) return;
+		if (!report || !paneOpen()) return [];
 		const doc = {
 			account: accountKey,
 			as_of: typeof report.fetchedAt === "number" ? Math.round(report.fetchedAt / 100) / 10 : undefined,
@@ -360,8 +502,10 @@ export default function konvoy(pi: ExtensionAPI): void {
 			seven_day: windowFigures(report, "anthropic:7d"),
 			resets: savedResets(report),
 		};
-		if (!doc.five_hour && !doc.seven_day) return;
-		const text = JSON.stringify(doc);
+		if (doc.five_hour || doc.seven_day) writeReport(JSON.stringify(doc));
+		return withKnownResets(reportWindows(report));
+	};
+	const writeReport = (text: string): void => {
 		try {
 			if (fs.readFileSync(reportFile, "utf8") === text) return;
 		} catch {
@@ -375,7 +519,9 @@ export default function konvoy(pi: ExtensionAPI): void {
 		usageCtx = ctx;
 		if (usageTimer) return;
 		usageTimer = setInterval(() => {
-			if (usageCtx) void reportUsage(usageCtx).catch(() => {});
+			// The report also shows a window that other panes or omp processes on this
+			// login took past the mark while this one made no request.
+			if (usageCtx) void reportUsage(usageCtx).then(pastMark, () => {});
 		}, USAGE_EVERY_MS);
 		usageTimer.unref?.();
 	};
@@ -393,49 +539,166 @@ export default function konvoy(pi: ExtensionAPI): void {
 		if (busyHolds === 0) return;
 		if (--busyHolds === 0) ctx.ui.setTitle(""); // gives the title back to omp
 	};
-	// A /compact typed by hand. omp tells extensions only of its success, so a failed
-	// one holds until the next input or run.
+	// A /compact or /handoff typed by hand. omp tells extensions only of its success,
+	// so a failed one holds until the next input or run. Typed during a run, omp queues
+	// it until the run yields: the hold starts then, so the run's dialogs still show.
 	let manualCompactHeld = false;
+	let manualCompactQueued = false;
 	const releaseManualCompact = (ctx: ExtensionContext): void => {
 		if (!manualCompactHeld) return;
 		manualCompactHeld = false;
 		releaseBusy(ctx);
 	};
+	const holdManualCompact = (ctx: ExtensionContext): void => {
+		manualCompactQueued = false;
+		if (manualCompactHeld) return;
+		manualCompactHeld = true;
+		holdBusy(ctx);
+	};
+	// Holds a run ends: omp's spinner shows the pane working then, and a held title
+	// would hide the run's dialogs.
+	const runEndsHold = new Set<() => void>();
 
 	// ------------------------------------------------------------------ handoff
 
-	const handoffAt = Number(process.env.KONVOY_OMP_HANDOFF_AT ?? "90");
+	// Percent of each window at which a session hands off; 0 never.
+	const handoffMarks: Record<string, number> = {
+		"anthropic:5h": Number(process.env.KONVOY_OMP_HANDOFF_AT_5H ?? "95"),
+		"anthropic:7d": Number(process.env.KONVOY_OMP_HANDOFF_AT_7D ?? "99"),
+	};
+	const handoffOn = Object.values(handoffMarks).some(mark => mark > 0);
 	const handoffMinTokens = Number(process.env.KONVOY_OMP_HANDOFF_MIN_TOKENS ?? "100000");
-	// Session and window (with its reset time) of each handoff: one per window.
-	const handedOff = new Set<string>();
+	// Session and window of each handoff the pane announced.
+	const announced = new Set<string>();
+	// The check, and handoff, under way in each session; a second one joins it.
+	const handoffs = new Map<string, Promise<void>>();
+	// Sessions whose latest answer was a 429: the login is at its limit, and a handoff
+	// would be refused too. No window is marked, so the next answer that goes through
+	// lets the session check again.
+	const limited = new Set<string>();
+	const noteAnswer = (ctx: ExtensionContext, message: unknown): void => {
+		const outcome = answerOutcome(message);
+		const session = ctx.sessionManager.getSessionId() ?? "";
+		if (outcome === "limited") limited.add(session);
+		else if (outcome === "served") limited.delete(session);
+	};
+	// Sessions omp is compacting by itself, which omp tells extensions of with a start
+	// and an end: omp would refuse a handoff meanwhile, in the pane on screen.
+	const compacting = new Set<string>();
 
-	const handOffIfDue = async (ctx: ExtensionContext): Promise<void> => {
-		if (!login || !(handoffAt > 0) || ctx.model?.provider !== PROVIDER) return;
-		if ((ctx.getContextUsage()?.tokens ?? 0) < handoffMinTokens) return;
-		// omp's title stays still while the usage is checked and during a compaction,
-		// which Konvoy would take for the turn being over. Its static working form keeps
-		// the pane busy until the end. The check waits USAGE_WAIT_MS at most.
-		ctx.ui.setTitle(`π : ${ctx.sessionManager.getSessionName() || path.basename(ctx.cwd)}`);
+	// The login's windows: from the headers of the latest answer while they are recent,
+	// else from omp's usage report, waited for USAGE_WAIT_MS at most.
+	const loginWindows = async (ctx: ExtensionContext, current: Login): Promise<LimitWindow[]> => {
+		const seen = latestHeaders;
+		if (seen && Date.now() - seen.at <= HEADERS_FRESH_MS && sameLogin(seen.login, current)) return seen.windows;
+		let reports: unknown;
 		try {
-			let reports: unknown;
-			try {
-				reports = await ctx.modelRegistry.authStorage.usage.reports({ provider: PROVIDER, signal: AbortSignal.timeout(USAGE_WAIT_MS) });
-			} catch {
-				return; // too slow or failed: the next turn checks again
-			}
-			const window = windowPastMark(loginReport(reports as Report[] | null, login), handoffAt);
-			if (!window) return;
-			const key = `${ctx.sessionManager.getSessionId()}|${window.key}`;
-			if (handedOff.has(key)) return;
-			handedOff.add(key);
-			ctx.ui.notify(
-				`Konvoy: ${accountName} has used ${window.percent}% of its ${window.label} window. Handing this chat off while its cache is warm, so it is not sent again in full later.`,
-				"info",
-			);
-			await ctx.compact({ mode: "handoff" });
-		} finally {
-			ctx.ui.setTitle(""); // gives the title back to omp
+			// The cache entry omp's own sessions read, as in reportUsage.
+			reports = await ctx.modelRegistry.authStorage.usage.reports({
+				provider: PROVIDER,
+				baseUrlResolver: provider => ctx.modelRegistry.getProviderBaseUrl(provider),
+				signal: AbortSignal.timeout(USAGE_WAIT_MS),
+			});
+		} catch {
+			return []; // too slow or failed: the next turn checks again
 		}
+		const report = loginReport(reports as Report[] | null, current);
+		return report ? withKnownResets(reportWindows(report)) : [];
+	};
+
+	// `trigger`: the window past the mark that set off the session's check (track).
+	const handOff = async (ctx: ExtensionContext, session: string, current: Login, trigger: LimitWindow | undefined): Promise<void> => {
+		try {
+			const due = windowPastMark(withTrigger(await loginWindows(ctx, current), trigger), handoffMarks);
+			if (!due || due.exhausted) return;
+			// A compaction under way: a later turn or check tries again.
+			if (compacting.has(session) || (ownSession(ctx) && manualCompactHeld)) return;
+			const key = `${session}|${windowKey(due)}`;
+			// A handoff tried, now or before, spends the session's check for the window.
+			prompted.add(key);
+			if (trigger) prompted.add(`${session}|${windowKey(trigger)}`);
+			if (handedOff.has(key)) return;
+			notice?.(due);
+			if (ownSession(ctx) && !announced.has(key)) {
+				announced.add(key);
+				ctx.ui.notify("Konvoy: handing this chat off while its cache is warm, so it is not sent again in full later.", "info");
+			}
+			// In the pane omp shows a refused or failed compaction (one typed by hand) on
+			// screen and resolves anyway; only onComplete says the handoff was applied.
+			let applied = false;
+			await ctx.compact({
+				mode: "handoff",
+				onComplete: () => {
+					applied = true;
+				},
+			});
+			if (applied) handedOff.add(key);
+		} catch (error) {
+			// omp is compacting already, or the handoff failed: the next turn tries again.
+			pi.logger.warn("Konvoy: the handoff failed", { error: String(error), subagent: ctx.agent?.kind === "sub" });
+		}
+	};
+
+	// The main session and its subagents alike: a vibe worker keeps a long chat of its
+	// own, which the director's handoff does not shorten. With `hold`, when no run is
+	// under way, omp's title stays still while the usage is checked and the chat handed
+	// off, which Konvoy would take for the pane being idle; the hold keeps it working.
+	// The title is the main session's; a subagent leaves it alone. `trigger` as in
+	// handOff.
+	const handOffIfDue = (ctx: ExtensionContext, hold: boolean, trigger?: LimitWindow): Promise<void> => {
+		const session = ctx.sessionManager.getSessionId() ?? "";
+		let running = handoffs.get(session);
+		if (!running) {
+			if (!login || !handoffOn || ctx.model?.provider !== PROVIDER || limited.has(session)) return Promise.resolve();
+			if ((ctx.getContextUsage()?.tokens ?? 0) < handoffMinTokens) return Promise.resolve();
+			running = handOff(ctx, session, login, trigger).finally(() => handoffs.delete(session));
+			handoffs.set(session, running);
+		}
+		if (!hold || !ownSession(ctx)) return running;
+		holdBusy(ctx);
+		let held = true;
+		const release = (): void => {
+			if (!held) return;
+			held = false;
+			releaseBusy(ctx);
+		};
+		runEndsHold.add(release);
+		return running.finally(() => {
+			runEndsHold.delete(release);
+			release();
+		});
+	};
+
+	// The session's check for a window past the mark that shows outside its turns: the
+	// director waiting for its vibe workers, the main session in a long tool call (a
+	// task subagent it waits for), an idle vibe worker or pane. Between two turns a
+	// chat stays as long as it is, so one handoff tried per window does; until then
+	// (the chat too short yet, the login unknown or limited, omp compacting) each
+	// window past the mark that shows sets the check off again. A handoff that failed
+	// is tried again after the session's next turn. An idle main session holds omp's
+	// title; in a run omp shows the pane working anyway.
+	const track = (ctx: ExtensionContext): void => {
+		const session = ctx.sessionManager.getSessionId();
+		if (!session) return;
+		checks.set(session, due => {
+			// The pane went on with another chat (/new, /resume), which has a check of its own.
+			if (ctx.sessionManager.getSessionId() !== session) {
+				checks.delete(session);
+				return;
+			}
+			if (!prompted.has(`${session}|${windowKey(due)}`)) void handOffIfDue(ctx, ctx.isIdle(), due);
+		});
+	};
+
+	// A window past the mark, or used up, in an answer of any session of the omp
+	// process, or in omp's usage report: the pane tells the user, and every session
+	// checks one past the mark.
+	const pastMark = (windows: readonly LimitWindow[]): void => {
+		const due = handoffOn ? windowPastMark(windows, handoffMarks) : undefined;
+		if (!due) return;
+		notice?.(due);
+		if (due.exhausted) return;
+		for (const check of checks.values()) check(due);
 	};
 
 	// ------------------------------------------------------------------ omp events
@@ -443,10 +706,23 @@ export default function konvoy(pi: ExtensionAPI): void {
 	// A session starts, or the pane goes on with another one (/new, /resume, a branch).
 	const started = (_event: unknown, ctx: ExtensionContext): void => {
 		bind(ctx);
+		track(ctx);
 		if (!ownSession(ctx)) return;
 		stopWatching();
 		reportUsageLater(ctx);
 		write(ctx, "SessionStart");
+		// The pane's word of a window past the mark, once per window, whether or not a
+		// chat is long enough for a handoff, and once more when the window is used up.
+		notice = window => {
+			const key = `${windowKey(window)}${window.exhausted ? "|used up" : ""}`;
+			if (noticed.has(key)) return;
+			noticed.add(key);
+			const label = WINDOWS.find(entry => entry.id === window.id)?.label ?? window.id;
+			const resets =
+				window.resetsAt === undefined ? "" : `, which resets ${new Date(window.resetsAt).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`;
+			const used = window.exhausted ? "used up" : `used ${Math.round(window.percent)}% of`;
+			ctx.ui.notify(`Konvoy: ${accountName} has ${used} its ${label} window${resets}.`, "warning");
+		};
 	};
 	pi.on("session_start", started);
 	pi.on("session_switch", started);
@@ -457,12 +733,23 @@ export default function konvoy(pi: ExtensionAPI): void {
 	pi.on("before_provider_request", (_event, ctx) => {
 		bind(ctx);
 	});
+	// The login's windows as of each Claude answer, fresher than omp's usage report, in
+	// any session of the omp process.
+	pi.on("after_provider_response", (event, ctx) => {
+		if (!login || ctx.model?.provider !== PROVIDER) return;
+		const windows = withKnownResets(headerWindows(event.headers));
+		if (windows.length === 0) return;
+		latestHeaders = { at: Date.now(), login, windows };
+		pastMark(windows);
+	});
 
 	// Every run starts here: a prompt, or omp going on by itself after a background job.
 	let runs = 0;
 	pi.on("agent_start", (_event, ctx) => {
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
+		for (const release of runEndsHold) release();
+		runEndsHold.clear();
 		runs++;
 		stopWatching();
 		write(ctx, "UserPromptSubmit");
@@ -482,46 +769,64 @@ export default function konvoy(pi: ExtensionAPI): void {
 	pi.on("input", (event, ctx) => {
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
-		if (/^\/compact(\s|$)/.test(event.text.trim())) {
-			manualCompactHeld = true;
-			holdBusy(ctx);
-		}
+		if (!/^\/(compact|handoff)(\s|$)/.test(event.text.trim())) return;
+		if (ctx.isIdle()) holdManualCompact(ctx);
+		else manualCompactQueued = true;
 	});
 	pi.on("session_compact", (_event, ctx) => {
 		if (ownSession(ctx)) releaseManualCompact(ctx);
 	});
 	// Automatic compactions: at a threshold, on overflow, and while idle.
 	pi.on("auto_compaction_start", (_event, ctx) => {
+		compacting.add(ctx.sessionManager.getSessionId() ?? "");
 		if (ownSession(ctx)) holdBusy(ctx);
 	});
 	pi.on("auto_compaction_end", (_event, ctx) => {
+		compacting.delete(ctx.sessionManager.getSessionId() ?? "");
 		if (ownSession(ctx)) releaseBusy(ctx);
 	});
 
+	// Each turn ends here, also in the middle of a run: one long run would otherwise go
+	// from below the mark into the limit unchecked. omp writes the handoff in the
+	// background and applies it between two turns, so the run goes on meanwhile; the
+	// pane works anyway, so the title is left alone. Not awaited: omp awaits handlers.
+	// A subagent's answer that calls no tool ends its run. omp tells extensions nothing
+	// that sets a vibe worker, which gets further runs, apart from a task subagent,
+	// which is done then: its handoff would be a request for nothing.
+	pi.on("turn_end", (event, ctx) => {
+		noteAnswer(ctx, event.message);
+		if (ctx.agent?.kind === "sub" && !callsTools(event.message)) return;
+		void handOffIfDue(ctx, false);
+	});
+
 	pi.on("agent_end", (event, ctx) => {
+		// A subagent's chat is checked at its turns, and by its check (track) while idle.
 		if (!ownSession(ctx)) return;
 		// Another run follows at once; only background work keeps the pane from done.
+		// A session that waits for its background jobs or subagents ends no turn; its
+		// check (track) runs once a window shows past the mark.
 		if (event.willContinue && !event.awaitingAsyncWork) return;
+		// The /compact typed during the run starts now.
+		if (manualCompactQueued) holdManualCompact(ctx);
 		const run = runs;
 		// Not awaited, so omp settles the turn first. The pane reports the turn over
-		// only after a handoff, which omp runs as a compaction of its own.
+		// only after a handoff, which omp runs as a compaction of its own, also one the
+		// last turn started.
 		void (async () => {
-			if (!event.awaitingAsyncWork) {
-				try {
-					await handOffIfDue(ctx);
-				} catch (error) {
-					pi.logger.warn("Konvoy: the handoff failed", { error: String(error) });
-				}
-			}
+			if (!event.awaitingAsyncWork) await handOffIfDue(ctx, true);
 			if (run !== runs) return; // a new run started meanwhile
 			const jobs = runningJobs(ctx).join(",");
 			write(ctx, "Stop", "", jobs);
 			if (jobs) watchJobs(ctx, jobs);
-			await reportUsage(ctx).catch(error => pi.logger.warn("Konvoy: the usage report failed", { error: String(error) }));
+			// A window past the mark that other panes on the login brought shows here too.
+			await reportUsage(ctx)
+				.then(pastMark)
+				.catch(error => pi.logger.warn("Konvoy: the usage report failed", { error: String(error) }));
 		})();
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
+		checks.delete(ctx.sessionManager.getSessionId() ?? "");
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
 		stopWatching();

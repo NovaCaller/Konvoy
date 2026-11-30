@@ -215,9 +215,26 @@ QString ompSessionFolderName(const QString &folder)
     return QStringLiteral("--") + absolute.replace(separators, QStringLiteral("-")) + QStringLiteral("--");
 }
 
+static QString ompSessionsRoot(const QString &ompDir)
+{
+    // As omp's DirResolver: the default agent folder (~/<PI_CONFIG_DIR or .omp>/agent)
+    // keeps its sessions in $XDG_DATA_HOME/omp once that folder exists (omp config
+    // init-xdg); any other agent folder keeps them in its own sessions/.
+    QString configDir = qEnvironmentVariable("PI_CONFIG_DIR");
+    if (configDir.isEmpty()) {
+        configDir = QStringLiteral(".omp");
+    }
+    const QString defaultAgent = QDir::cleanPath(QDir::homePath() + QLatin1Char('/') + configDir + QStringLiteral("/agent"));
+    const QString xdgData = qEnvironmentVariable("XDG_DATA_HOME");
+    if (QDir::cleanPath(ompDir) == defaultAgent && !xdgData.isEmpty() && QFileInfo::exists(xdgData + QStringLiteral("/omp"))) {
+        return QDir::cleanPath(xdgData + QStringLiteral("/omp/sessions"));
+    }
+    return QDir::cleanPath(ompDir + QStringLiteral("/sessions"));
+}
+
 bool ompSessionExists(const QString &ompDir, const QString &folder, const QString &id)
 {
-    const QDir dir(ompDir + QStringLiteral("/sessions/") + ompSessionFolderName(folder));
+    const QDir dir(ompSessionsRoot(ompDir) + QLatin1Char('/') + ompSessionFolderName(folder));
     return !dir.entryList({QStringLiteral("*_") + id + QStringLiteral(".jsonl")}, QDir::Files).isEmpty();
 }
 
@@ -225,7 +242,7 @@ QList<Chat> recentOmp(const QStringList &ompDirs, const QString &folder, int max
 {
     QStringList roots;
     for (const QString &dir : ompDirs) {
-        const QString root = QFileInfo(dir + QStringLiteral("/sessions")).canonicalFilePath();
+        const QString root = QFileInfo(ompSessionsRoot(dir)).canonicalFilePath();
         if (!root.isEmpty() && !roots.contains(root)) {
             roots.append(root);
         }

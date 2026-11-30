@@ -84,7 +84,7 @@ factory default, listed first.
 | | Claude Code | omp |
 |---|---|---|
 | Command | `Command` | `OmpCommand`, `omp` by default |
-| Chats | `ConfigDir/projects` | `OmpDir/sessions`, `OmpDir` is `~/.omp/agent` by default |
+| Chats | `ConfigDir/projects` | `OmpDir/sessions`, `OmpDir` is `~/.omp/agent` by default; for that default `$XDG_DATA_HOME/omp/sessions` once `omp config init-xdg` made `$XDG_DATA_HOME/omp` |
 | Process | `claude` | `omp` (omp renames itself from `bun` at start) |
 | Title | `◐`/`◑` while working, `✳` otherwise | `π ⠋ label` while working, `π > label` on your turn, `π ! label` while it waits for you |
 | Events | Konvoy's hooks in the account's `settings.json` | Konvoy's omp extension |
@@ -141,19 +141,44 @@ row itself, checked again with every refresh (30 seconds), and omp warns once
 when such a pane starts.
 
 A chat that waits out a limit is sent again in full too: the cache lasts at
-most an hour. So once the login has used `[Omp] HandoffAt` percent (90 by
-default, 0 never) of its 5 hour or 7 day window, and the chat holds at least
+most an hour. So once the login has used `[Omp] HandoffAt5h` percent (95 by
+default) of its 5 hour window or `HandoffAt7d` percent (99 by default) of its
+7 day window (0 never, for that window), and the chat holds at least
 `HandoffMinTokens` tokens (100000 by default), the extension runs omp's
 handoff compaction after the turn, while the login still serves and its cache
-is warm. The chat goes on from the handoff document and the latest messages,
-which is what gets sent again later. Once per window and chat; the numbers are
-omp's usage reports for that login. omp's title stays still during a
-compaction, so while the extension checks the usage of a long chat and hands it
-off it shows omp's static working title (`π : label`), and it reports the turn
-over after the handoff: the pane stays working until then. The check waits 5
-seconds at most for omp's numbers, which are usually cached; without them the
-turn ends with no handoff and the next turn checks again. A turn that runs from
-below the mark into the limit gets no handoff.
+is warm. It checks after every turn, also in the middle of a run: one run of
+many turns would otherwise go from below the mark into the limit unchecked.
+omp writes the handoff in the background and applies it between two turns,
+so the run goes on meanwhile. The chat goes on from the handoff document and
+the latest messages, which is what gets sent again later. Once per window
+and chat, subagents included: a task subagent or vibe worker shares the
+extension and the login of its omp process. A subagent's answer that calls
+no tool ends its run and is not checked: a task subagent is done then, and
+omp tells extensions nothing that sets a vibe worker apart from one. A chat
+that ends no turn for a
+while (a director waiting for its vibe workers, a session waiting for its
+background jobs or in a long tool call, an idle worker) is checked once a
+window shows past the mark in an answer of any session of the process, or in
+omp's usage report, which the extension reads every 5 minutes and which also
+counts what other panes on that login used. The pane then also says, once per
+window, how much of which window its account has used and when it resets,
+whether or not a chat is long enough for a handoff, and once more when the
+window is used up. The numbers come from the
+rate-limit headers of the latest answer in the omp process
+(`anthropic-ratelimit-unified-5h-utilization` and `-reset`, the same for
+`7d`) while they are at most 2 minutes old, else from omp's usage report for
+that login, the cache entry omp's own sessions read and keep current from
+those headers. A login that has already hit a limit, by those numbers or by a
+429 answer, gets no handoff, which would be refused too, nor does a chat omp
+is compacting already (by itself or by a typed `/compact`): a later turn or
+check tries again. omp's title stays
+still during a compaction, so at the end of a run,
+while the extension checks the usage of a long chat and hands it off, it
+shows omp's static working title (`π : label`), and it reports the turn over
+after the handoff: the pane stays working until then. The check waits 5
+seconds at most for omp's report, which is usually cached; without it the
+turn has no handoff and the next turn checks again. A single turn that runs
+from below the mark into the limit gets no handoff.
 
 An omp pane's card and header show the title as `omp · <title>`.
 
@@ -175,10 +200,13 @@ pane's event file as the hook:
 | `agent_end`, unless another run follows at once | `Stop` with the background jobs still running |
 | `session_shutdown` | `SessionEnd` |
 | `session_start`, `session_switch`, `session_branch`, `before_agent_start`, `before_provider_request` | (binds the session to the account's login, see "Logins") |
+| `turn_end`, `agent_end` | (checks for a handoff, see "Logins") |
+| `after_provider_response` | (the login's windows from the rate-limit headers, for the handoff; a window past the mark has every session check and the pane say so) |
+| `input` of a typed `/compact` or `/handoff` (during a run: from the run's end), `session_compact`, `auto_compaction_start`, `auto_compaction_end` | (holds omp's working title while omp compacts; a run that starts ends a handoff's hold, as omp shows it working then) |
 
 The extension gets the account from Konvoy in the environment:
 `KONVOY_ACCOUNT_DIR` (empty for an omp-only account), `KONVOY_ACCOUNT_NAME`,
-`KONVOY_ACCOUNT_KEY`, `KONVOY_OMP_LOGIN`, `KONVOY_OMP_HANDOFF_AT` and
+`KONVOY_ACCOUNT_KEY`, `KONVOY_OMP_LOGIN`, `KONVOY_OMP_HANDOFF_AT_5H`, `KONVOY_OMP_HANDOFF_AT_7D` and
 `KONVOY_OMP_HANDOFF_MIN_TOKENS`. omp itself gets `PI_CODING_AGENT_DIR=<OmpDir>`,
 so it uses the logins and chats Konvoy checked. The extension takes the login in
 Konvoy's order, Claude login first, and restricts each session to the one
@@ -410,7 +438,10 @@ cannot take away that pane's done.
    late, so states follow with that delay. A spin alone does not end the in
    background state: every turn starts with `UserPromptSubmit`, while a
    `/compact` spins without any hook. The pane shows working while it spins
-   and goes back to in background after.
+   and goes back to in background after. In an omp pane a spin that starts
+   while the pane is idle or done (omp compacting by itself, or a handoff of
+   an idle chat) gives the pane back its state from before when it stops, so
+   no turn counts as done and nothing notifies.
 2. **Hooks** say what Claude waits for. Konvoy's hook script appends one line
    per event to `$XDG_RUNTIME_DIR/konvoy/events/<pane>`, which Konvoy watches:
 

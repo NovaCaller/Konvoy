@@ -79,9 +79,10 @@ public:
     void setColumns(int columns);
 
     // [Omp]: an omp pane hands its chat off (omp's handoff compaction) once its login has
-    // used this many percent of its 5 hour or 7 day window, if the chat holds at least
-    // this many tokens. 0 percent never hands off.
-    int ompHandoffAt() const;
+    // used this many percent of its 5 hour or of its 7 day window, if the chat holds at
+    // least this many tokens. 0 percent never hands off for that window.
+    int ompHandoffAt5h() const;
+    int ompHandoffAt7d() const;
     int ompHandoffMinTokens() const;
 
     // [Usage]
