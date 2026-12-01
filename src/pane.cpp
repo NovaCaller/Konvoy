@@ -611,11 +611,15 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
     // helper that takes no arguments. The helper starts the account command in an
     // interactive shell, so shell functions work, and leaves an interactive shell
     // in the pane when Claude ends.
+    // KONVOY_HARNESS tells Konvoy's Claude Code hook which harness the pane runs, so it
+    // leaves out a claude in an omp pane. Every pane sets it, so a Konvoy started from
+    // an omp pane does not pass "omp" on to its own panes.
     QList<QPair<QByteArray, QString>> vars{
         {QByteArrayLiteral("KONVOY_PANE"), m_id},
         {QByteArrayLiteral("KONVOY_DIR"), m_folder},
         {QByteArrayLiteral("KONVOY_SHELL"), shell},
         {QByteArrayLiteral("KONVOY_COMMAND"), command},
+        {QByteArrayLiteral("KONVOY_HARNESS"), isProgram() ? QStringLiteral("program") : Harnesses::key(m_harness)},
     };
     // Konvoy's omp extension binds the session to the account's login (the Claude login
     // in its config dir, else OmpLogin), reports that login's usage under the account's
@@ -1052,12 +1056,14 @@ void Pane::restartClaude()
                 return;
             }
             QString command = check.works() ? launchCommand(m_sessionId) : refusalCommand(check);
-            if (m_refused) {
+            if (m_refused && check.works()) {
                 // The shell that printed the refusal started before the cause was fixed,
                 // and installing omp (or bun) changes the PATH its start files set. The
                 // pane's helper starts a fresh interactive shell, which reads them again,
                 // as at the pane's start; KONVOY_DIR and KONVOY_SHELL are still in this
-                // shell's environment. Plain words only, for any shell (fish too).
+                // shell's environment. Plain words only, for any shell (fish too). A
+                // harness still refused prints why in the current shell, since its quoted
+                // lines would need quoting twice here.
                 command = QStringLiteral(" exec env KONVOY_COMMAND=") + shellQuote(command) + QLatin1Char(' ') + shellQuote(paneHelperPath());
             }
             m_refused = !check.works();

@@ -93,7 +93,7 @@ QString readOmpTitle(const QString &path)
             break;
         }
         const QString title = o.value(QLatin1String("title")).toString();
-        if (!title.isEmpty()) {
+        if (!title.trimmed().isEmpty()) {
             return oneLine(title);
         }
     }
@@ -105,7 +105,7 @@ QString readOmpTitle(const QString &path)
         const QByteArray &line = *it;
         if (line.contains("\"type\":\"title_change\"")) {
             const QString title = QJsonDocument::fromJson(line).object().value(QLatin1String("title")).toString();
-            if (!title.isEmpty()) {
+            if (!title.trimmed().isEmpty()) {
                 return oneLine(title);
             }
         } else if (lastPrompt.isEmpty() && line.contains("\"type\":\"message\"") && line.contains("\"role\":\"user\"")) {
@@ -205,10 +205,18 @@ QString ompSessionFolderName(const QString &folder)
 {
     // As omp's getDefaultSessionDirName: the temp folder first, as the more specific
     // root, then home, else the absolute path. Only slashes, backslashes and colons
-    // become dashes.
+    // become dashes. The temp folder is the one of the panes' omp, as os.tmpdir() takes
+    // it from the shell's variables.
     static const QRegularExpression separators(QStringLiteral("[/\\\\:]"));
     const QString path = canonical(folder);
-    if (const std::optional<QString> rel = relativeWithin(canonical(QDir::tempPath()), path)) {
+    QString tmpDir = QStringLiteral("/tmp");
+    for (const QString &name : {QStringLiteral("TMPDIR"), QStringLiteral("TMP"), QStringLiteral("TEMP")}) {
+        if (const QString value = Omp::variable(name); !value.isEmpty()) {
+            tmpDir = value;
+            break;
+        }
+    }
+    if (const std::optional<QString> rel = relativeWithin(canonical(tmpDir), path)) {
         return rel->isEmpty() ? QStringLiteral("-tmp") : QStringLiteral("-tmp-") + QString(*rel).replace(separators, QStringLiteral("-"));
     }
     if (const std::optional<QString> rel = relativeWithin(canonical(QDir::homePath()), path)) {

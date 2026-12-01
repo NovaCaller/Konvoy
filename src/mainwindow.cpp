@@ -264,7 +264,7 @@ Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, con
     }
     if (!harness && !account->program) {
         // --open: the first harness that works for the account, as the dialog picks it.
-        // omp's logins are read for it, which takes about half a second. A pending omp
+        // omp's logins are read for it, usually in about half a second. A pending omp
         // is waited for, also when its place is not known yet: wait() looks for omp first.
         Omp::lookAgain();
         for (const Harness h : Harnesses::order(*m_config, *account)) {
@@ -758,15 +758,20 @@ void MainWindow::restoreSession()
         const KConfigGroup g = m_config->state()->group(QStringLiteral("Pane %1").arg(i));
         const QString folder = g.readEntry("Folder", QString());
         QString key = g.readEntry("Account", QString());
-        if (!m_config->account(key)) {
-            key = m_config->accounts().first().key; // the account is gone from the config
+        const Account *account = m_config->account(key);
+        if (!account) {
+            account = &m_config->accounts().first(); // the account is gone from the config
+            key = account->key;
         }
         if (folder.isEmpty()) {
             continue;
         }
-        // A pane saved before there was a choice of harness ran Claude Code.
-        const Harness harness = Harnesses::fromKey(g.readEntry("Harness", QStringLiteral("claude"))).value_or(Harness::Claude);
-        Pane *pane = openPane(key, folder, g.readEntry("Session", QString()), harness);
+        // A pane saved before there was a choice of harness ran Claude Code. A harness
+        // the account no longer offers is left to openPane to choose, as for --open,
+        // and the saved chat goes with it: it belongs to the other harness.
+        const Harness saved = Harnesses::fromKey(g.readEntry("Harness", QStringLiteral("claude"))).value_or(Harness::Claude);
+        const bool keep = Harnesses::offered(*account, saved);
+        Pane *pane = openPane(key, folder, keep ? g.readEntry("Session", QString()) : QString(), keep ? std::optional(saved) : std::nullopt);
         if (pane && g.readEntry("Minimized", false)) {
             m_grid->setMinimized(pane, true);
         }

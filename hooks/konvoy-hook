@@ -7,8 +7,12 @@
 # below). It prints nothing, because SessionStart and UserPromptSubmit output would
 # land in Claude's context.
 
+# Konvoy names every pane's harness in KONVOY_HARNESS. A claude in an omp pane is
+# never the pane's own agent: it may run after omp ended, in the pane's shell, or be
+# one that omp started. Each pane sets it, so one inherited from an omp pane that
+# started Konvoy does not count.
 file="${XDG_RUNTIME_DIR:-/run/user/$UID}/konvoy/events/${KONVOY_PANE:-none}"
-if [ -z "$KONVOY_PANE" ] || [ ! -f "$file" ]; then
+if [ -z "$KONVOY_PANE" ] || [ ! -f "$file" ] || [ "${KONVOY_HARNESS-}" = omp ]; then
     cat >/dev/null
     exit 0
 fi
@@ -26,20 +30,25 @@ fi
 
 # A claude started inside a pane, such as a claude -p that a chat runs, inherits
 # KONVOY_PANE. Only the pane's own claude counts, so an event from a claude that has
-# another agent (claude, or omp in an omp pane) above it on the way up to Konvoy is
-# left out. The walk stops at Konvoy, because Konvoy itself may have been started from
-# a chat.
+# another agent above it on the way up to Konvoy is left out. The walk stops at
+# Konvoy, because Konvoy itself may have been started from a chat. A claude whose
+# ancestry never reaches Konvoy, such as one that omp's background daemon started
+# with the pane's environment, is left out too.
 agents=0
+reached=
 pid=$PPID
 while [ "$pid" -gt 1 ] && read -r comm 2>/dev/null <"/proc/$pid/comm"; do
-    [ "$comm" = konvoy ] && break
+    if [ "$comm" = konvoy ]; then
+        reached=1
+        break
+    fi
     case $comm in claude | omp) agents=$((agents + 1)) ;; esac
     read -r stat 2>/dev/null <"/proc/$pid/stat" || break
     stat=${stat##*) }
     stat=${stat#* }
     pid=${stat%% *}
 done
-if [ "$agents" -gt 1 ]; then
+if [ -z "$reached" ] || [ "$agents" -gt 1 ]; then
     exit 0
 fi
 

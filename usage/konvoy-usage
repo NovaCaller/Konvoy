@@ -14,14 +14,17 @@ next to the output file (konvoy-statusline does that), as {"config_dir": DIR,
 "five_hour": {"percent": P, "resets_at": EPOCH}, "seven_day": {...}}, rewritten
 only when they change. Konvoy's omp extension writes the same for the login of
 an omp pane, with "account": KEY in place of the config dir, the saved resets
-omp knows as "resets": {"available": N, "expires_at": EPOCH}, and "as_of":
-EPOCH, when omp fetched the numbers (omp caches them for minutes). A report
-with an account key counts for that account; one without counts for the
-account with its config dir, which follows a Claude Code /switch. The newest
-numbers win: by "as_of", else by when the file was written. The saved resets
-come from the newest omp report and go when it has none. Konvoy removes the
-file when the pane closes, so while one exists for an account, its numbers are
-live.
+omp knows as "resets": {"available": N, "expires_at": EPOCH, "expiring":
+[[EPOCH, COUNT], ...]}, and "as_of": EPOCH, when its numbers are from: the
+answer whose rate-limit headers it read, or omp's fetch (omp caches its usage
+reports for minutes). A report with an account key counts for that account;
+one without counts for the account with its config dir, which follows a Claude
+Code /switch. The newest numbers win: by "as_of", else by when the file was
+written. The saved resets come from the newest omp report that has the key
+("available": 0 when there are none; no key when omp does not know them yet).
+Credits whose expiry passed no longer count, and the resets go when the
+account's only live report is a status line. Konvoy removes the file when the
+pane closes, so while one exists for an account, its numbers are live.
 
 Without such a file the account shows the numbers Claude Code saved last in its
 own state file, or the last ones this helper had.
@@ -157,11 +160,10 @@ class Account:
         omp = bool(report.get("account"))
         if limits and at > (self.as_of or 0):
             self.take(limits, at, "omp" if omp else "statusline")
-        # Only omp reports carry saved resets; the newest decides, also when it has none.
-        if omp and at >= self.resets_at:
-            resets = report.get("resets")
-            ok = isinstance(resets, dict) and isinstance(resets.get("available"), int)
-            self.resets = {"available": resets["available"], "expires_at": epoch(resets.get("expires_at"))} if ok else None
+        # Only omp reports carry saved resets; the newest one that has them decides. A
+        # report without the key does not know them yet, which says nothing.
+        if omp and "resets" in report and at >= self.resets_at:
+            self.resets = saved_resets(report["resets"])
             self.resets_at = at
 
     def document(self):
@@ -182,7 +184,7 @@ def resume(output, keep, accounts):
         if same_dir(old.get("config_dir"), acc.dir):
             acc.limits, acc.as_of, acc.source = old.get("limits") or None, old.get("as_of"), old.get("source")
             acc.extra = old.get("extra") or None
-            acc.resets = old.get("resets") if isinstance(old.get("resets"), dict) else None
+            acc.resets = saved_resets(old.get("resets"))
     extra_at = doc.get("extra_at")
     return extra_at if isinstance(extra_at, (int, float)) else None
 
@@ -212,14 +214,43 @@ def read_reports(folder, accounts):
                 if key:
                     seen.add(acc.key)
 
-    # Saved resets stay until omp reports again, unless they have expired or the account
-    # now runs Claude Code only (its live report is a status line).
+    # Saved resets stay until omp reports again, unless the account now runs Claude Code
+    # only (its live report is a status line); expired credits drop out.
     now = time.time()
     for acc in accounts:
-        expires = acc.resets.get("expires_at") if acc.resets else None
-        expired = isinstance(expires, (int, float)) and expires <= now
-        if expired or (acc.live and acc.key not in seen):
+        if acc.live and acc.key not in seen:
             acc.resets, acc.resets_at = None, 0
+        elif acc.resets:
+            acc.resets = unexpired(acc.resets, now)
+
+
+def saved_resets(value):
+    """The saved resets of a report, or None when it has none."""
+    if not isinstance(value, dict) or not isinstance(value.get("available"), int):
+        return None
+    resets = {"available": value["available"], "expires_at": epoch(value.get("expires_at"))}
+    expiring = value.get("expiring")
+    if isinstance(expiring, list):
+        resets["expiring"] = sorted([at, count] for at, count in (e for e in expiring if isinstance(e, list) and len(e) == 2)
+                                    if isinstance(at, (int, float)) and isinstance(count, int) and count > 0)
+    return resets
+
+
+def unexpired(resets, now):
+    """The saved resets left at `now`, None when none are. With the credits listed,
+    each expired one is taken off; else all go once the first one expires."""
+    expiring = resets.get("expiring")
+    if expiring is None:
+        expires = resets.get("expires_at")
+        return None if isinstance(expires, (int, float)) and expires <= now else resets
+    gone = [entry for entry in expiring if entry[0] <= now]
+    if not gone:
+        return resets
+    left = [entry for entry in expiring if entry[0] > now]
+    available = resets["available"] - sum(count for _, count in gone)
+    if available <= 0:
+        return None
+    return {"available": available, "expires_at": left[0][0] if left else None, "expiring": left}
 
 
 def run_extra(command, accounts):

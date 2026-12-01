@@ -88,7 +88,8 @@ private:
     // The drop-down holds the harnesses the chosen account offers, a refused one greyed
     // with the reason below. Filled again when the account changes, when omp's logins
     // are read and when the shell tells where omp is; a choice made by hand stays.
-    void fillHarnesses();
+    // The chats are read again at once when the harness changes, or always with chats.
+    void fillHarnesses(bool chats = false);
     // Reads omp's logins for every OmpDir not read yet, once Konvoy knows where omp is.
     void checkLogins();
     const Account *chosenAccount() const; // null before one is chosen, and for a program

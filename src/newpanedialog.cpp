@@ -203,11 +203,6 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
         layout->addLayout(programRow);
     }
     connect(m_accounts, &QButtonGroup::buttonToggled, this, &NewPaneDialog::updateOk);
-    connect(m_accounts, &QButtonGroup::buttonToggled, this, [this](QAbstractButton *, bool checked) {
-        if (checked) {
-            m_chatsTimer->start();
-        }
-    });
 
     layout->addSpacing(6);
     auto *folderLabel = sectionLabel(QStringLiteral("Folder"), this);
@@ -243,7 +238,9 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
         }
     });
 
-    // The chats of the folder, read again shortly after the folder or account changes.
+    // The chats of the folder, read again shortly after the folder is typed, and at
+    // once when the account or harness changes: Open must not resume a chat the
+    // chosen account and harness do not keep.
     layout->addSpacing(6);
     auto *chatLabel = sectionLabel(QStringLiteral("Conversation"), this);
     layout->addWidget(chatLabel);
@@ -276,15 +273,18 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
         m_chosen = harness();
         fillHarnesses();
     });
-    connect(m_harnessBox, &QComboBox::currentIndexChanged, m_chatsTimer, qOverload<>(&QTimer::start));
+    connect(m_harnessBox, &QComboBox::currentIndexChanged, this, [this] {
+        m_chatsTimer->stop();
+        fillChats();
+    });
     connect(m_accounts, &QButtonGroup::buttonToggled, this, [this](QAbstractButton *, bool checked) {
         if (checked) {
-            fillHarnesses();
+            fillHarnesses(true);
         }
     });
     // omp's logins are read again each time the dialog opens, in the background: omp
     // reads its own store anew, or first fetches the list from an auth broker where one
-    // is set up; about half a second.
+    // is set up; usually about half a second.
     auto *check = OmpLoginCheck::instance();
     connect(check, &OmpLoginCheck::finished, this, [this](const QString &ompDir) {
         m_checked.insert(ompDir);
@@ -295,8 +295,7 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
     connect(Omp::Notifier::instance(), &Omp::Notifier::shellAnswered, this, [this] {
         m_checked.clear();
         checkLogins();
-        fillHarnesses();
-        m_chatsTimer->start();
+        fillHarnesses(true);
     });
     checkLogins();
 
@@ -307,8 +306,7 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
     connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     fillFolders(config->lastFolder());
-    fillHarnesses();
-    fillChats();
+    fillHarnesses(true);
     updateOk();
     resize(560, sizeHint().height());
 }
@@ -342,7 +340,7 @@ const Account *NewPaneDialog::chosenAccount() const
     return button && !button->account().program ? &button->account() : nullptr;
 }
 
-void NewPaneDialog::fillHarnesses()
+void NewPaneDialog::fillHarnesses(bool chats)
 {
     const Account *account = chosenAccount();
     // Before an account is chosen, every harness that may come up.
@@ -402,8 +400,9 @@ void NewPaneDialog::fillHarnesses()
     m_harnessReason->setText(reason);
     m_harnessReason->setToolTip(detail);
     m_harnessReason->setVisible(!reason.isEmpty());
-    if (hadItems && harness() != before) {
-        m_chatsTimer->start();
+    if (chats || (hadItems && harness() != before)) {
+        m_chatsTimer->stop();
+        fillChats();
     }
     updateOk();
 }

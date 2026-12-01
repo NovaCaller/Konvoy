@@ -19,7 +19,9 @@
  *    once it has found that login in omp; should it be missing anyway, the session can
  *    reach no Claude login until it is there (a /login in the pane). Side agents that
  *    omp runs under a session id of their own (the advisor) are bound at their first
- *    request, which may still go out on another login.
+ *    request, which may still go out on another login: omp picks a request's login
+ *    before extensions see the request. A session lifts its bindings, its side
+ *    agents' too, when it ends.
  *
  * 3. Handoff. A prompt cache belongs to one login and lasts at most an hour, so a long
  *    chat that waits out a limit, or moves to another account, is sent again in full.
@@ -32,13 +34,13 @@
  *    the handoff document and the latest messages. The numbers come from the
  *    rate-limit headers of the latest answer, else omp's usage report; a login that
  *    has already hit its limit gets no handoff, which would be refused too. Subagents
- *    (task tool, vibe workers) are checked alike, except after the answer that ends
- *    their run: a task subagent is done then. A session that ends no turn, as it
- *    waits for its subagents, its background jobs or its user, or runs a long tool
- *    call, is checked once the window shows past the mark in an answer of any session
- *    of the omp process, or in omp's usage report. The pane then also tells the user,
- *    once per window, also when no chat is long enough for a handoff, and once more
- *    when the window is used up.
+ *    (task tool, vibe workers) are checked alike while they run, not after the answer
+ *    that ends their run: a task subagent is done then, and a vibe worker waits for
+ *    its next directive. A session that ends no turn, as it waits for its subagents,
+ *    its background jobs or its user, or runs a long tool call, is checked once the
+ *    window shows past the mark in an answer of any session of the omp process, or in
+ *    omp's usage report. The pane then also tells the user, once per window, also when
+ *    no chat is long enough for a handoff, and once more when the window is used up.
  *
  * 4. Usage. It writes the login's 5 hour and 7 day windows and saved resets as the
  *    pane's report for Konvoy's usage helper, as konvoy-statusline does for Claude
@@ -46,14 +48,15 @@
  *    of each Claude answer of any session (when they change, else once a minute at
  *    most), so the usage bar shows the numbers the handoff goes by, and from omp's
  *    usage report after each run and every 5 minutes. omp caches those reports per
- *    login for 5 minutes, shared by all omp processes, and the extension never asks
- *    for fresh ones. A report says when its numbers are from (the answer, or omp's
- *    fetch), so the helper ranks it by that time; an omp report older than the
- *    latest headers is not written.
+ *    login for 5 minutes, shared by all omp processes, and fetches fresh numbers when
+ *    the extension asks for one after that. A report says when its numbers are from
+ *    (the answer, or omp's fetch), so the helper ranks it by that time; an omp report
+ *    older than the latest headers is not written.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { SessionRestrictionLease } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 // Claude Code's names for the kinds of background tasks, which Konvoy shows.
@@ -299,23 +302,29 @@ export function windowFigures(report: Report, id: string): { percent: number; re
 	return { percent: Math.round(used * 1000) / 10, resets_at: typeof resetsAt === "number" ? Math.round(resetsAt / 1000) : null };
 }
 
+// The login's saved resets: how many it has banked, as omp's usage display counts them,
+// when the first of them expires, and in `expiring` the expiry (epoch seconds) and
+// resets of each credit, soonest first, so the helper can take off those that expire
+// before the next report.
 export interface SavedResets {
 	available: number;
 	expires_at: number | null;
+	expiring: [number, number][];
 }
 
-// The login's saved resets: how many it has banked, and when the first of them expires,
-// as omp's usage display counts them.
 export function savedResets(report: Report, now = Date.now()): SavedResets | undefined {
 	const credits = report.resetCredits;
 	if (typeof credits?.availableCount !== "number") return undefined;
-	let soonest: number | undefined;
+	const expiring: [number, number][] = [];
 	for (const credit of credits.credits ?? []) {
-		if (!credit.expiresAt || credit.remainingCount === 0 || credit.status === "redeemed") continue;
+		if (!credit.expiresAt || credit.status === "redeemed") continue;
+		// A credit that leaves its count out holds one reset.
+		const count = Math.trunc(credit.remainingCount ?? 1);
 		const at = Date.parse(credit.expiresAt);
-		if (Number.isFinite(at) && at > now && (soonest === undefined || at < soonest)) soonest = at;
+		if (count > 0 && Number.isFinite(at) && at > now) expiring.push([Math.round(at / 1000), count]);
 	}
-	return { available: Math.max(0, Math.trunc(credits.availableCount)), expires_at: soonest === undefined ? null : Math.round(soonest / 1000) };
+	expiring.sort((a, b) => a[0] - b[0]);
+	return { available: Math.max(0, Math.trunc(credits.availableCount)), expires_at: expiring[0]?.[0] ?? null, expiring };
 }
 
 // A field of a value read from omp's events or session entries, whose shapes the
@@ -336,10 +345,11 @@ export function answerOutcome(message: unknown): "limited" | "served" | undefine
 	return typeof error === "string" && /\b429\b|rate_limit_error/.test(error) ? "limited" : undefined;
 }
 
-// Whether an answer calls tools; one that calls none ends its run.
-const callsTools = (message: unknown): boolean => {
+// The names of the tools an answer calls; one that calls none ends its run.
+const toolCalls = (message: unknown): string[] => {
 	const content = field(message, "content");
-	return Array.isArray(content) && content.some(block => field(block, "type") === "toolCall");
+	if (!Array.isArray(content)) return [];
+	return content.filter(block => field(block, "type") === "toolCall").map(block => String(field(block, "name")));
 };
 
 // State of the whole omp process. omp imports the extension once and binds it to the
@@ -446,6 +456,10 @@ export default function konvoy(pi: ExtensionAPI): void {
 	// The stored login the sessions are bound to, once found.
 	let login: Login | undefined;
 	const bound = new Set<string>();
+	// The lease of the latest restriction on each id the session bound: its own (a /new
+	// or /resume gives the main session another) and its side requests'. Each lifts its
+	// restriction when the session ends.
+	const leases = new Map<string, SessionRestrictionLease>();
 	const warned = new Set<string>();
 	const warnOnce = (ctx: ExtensionContext, what: string, message: string): void => {
 		if (warned.has(what) || !ctx.hasUI) return;
@@ -519,7 +533,8 @@ export default function konvoy(pi: ExtensionAPI): void {
 			pi.logger.warn("Konvoy: looking up the session's login failed", { error: String(error) });
 		}
 		try {
-			ctx.modelRegistry.authStorage.sessions.restrict(PROVIDER, id, found ? [found.key] : []);
+			// A restriction replaces the one before it on the id, whose lease then lifts nothing.
+			leases.set(id, ctx.modelRegistry.authStorage.sessions.restrict(PROVIDER, id, found ? [found.key] : []));
 			if (found) {
 				login = found.login;
 				bound.add(id);
@@ -531,8 +546,9 @@ export default function konvoy(pi: ExtensionAPI): void {
 	// omp sends some requests under a provider session id of their own, which no event
 	// names beforehand: its advisor and other side agents of a session. Unbound, omp
 	// ranks every stored login for them. The request names that id in its metadata, so
-	// it is bound at its first request, which the extension cannot hold back; omp picks
-	// the login for each request anew, so the ones after it stay on the pane's login.
+	// it is bound at its first request, which may still go out on another login: omp
+	// picks a request's login before extensions see the request. It picks the login for
+	// each request anew, so the ones after it stay on the pane's login.
 	const bindRequest = (ctx: ExtensionContext, payload: unknown): void => {
 		if (!fromKonvoy) return;
 		const request = requestIdentity(payload);
@@ -542,6 +558,21 @@ export default function konvoy(pi: ExtensionAPI): void {
 		if (!known && login?.accountId && request.account && request.account !== login.accountId) {
 			pi.logger.warn("Konvoy: a side request went out on another login before its session was bound", { session: request.session });
 		}
+	};
+	// A session that ends lifts its restrictions, as omp lifts a subagent's account
+	// pools. A lease lifts only its own restriction, so one a revived session has put on
+	// the same id since stays.
+	const unbind = (ctx: ExtensionContext): void => {
+		const sessions = ctx.modelRegistry.authStorage.sessions;
+		for (const [id, lease] of leases) {
+			try {
+				sessions.unrestrict(PROVIDER, id, lease);
+			} catch (error) {
+				pi.logger.warn("Konvoy: lifting the session's binding failed", { error: String(error) });
+			}
+		}
+		leases.clear();
+		bound.clear();
 	};
 
 	// ------------------------------------------------------------------ usage
@@ -600,6 +631,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 		headerFigures = text;
 		headerReportAt = now;
 		try {
+			// Saved resets not known yet stay out (JSON drops undefined): the helper keeps its own.
 			writeReport(JSON.stringify({ account: accountKey, as_of: Math.round(now * 10) / 10, five_hour, seven_day, resets: lastResets }));
 		} catch (error) {
 			pi.logger.warn("Konvoy: the usage report failed", { error: String(error) });
@@ -776,12 +808,14 @@ export default function konvoy(pi: ExtensionAPI): void {
 
 	// The session's check for a window past the mark that shows outside its turns: the
 	// director waiting for its vibe workers, the main session in a long tool call (a
-	// task subagent it waits for), an idle vibe worker or pane. Between two turns a
-	// chat stays as long as it is, so one handoff tried per window does; until then
-	// (the chat too short yet, the login unknown or limited, omp compacting) each
-	// window past the mark that shows sets the check off again. A handoff that failed
-	// is tried again after the session's next turn. An idle main session holds omp's
-	// title; in a run omp shows the pane working anyway.
+	// task subagent it waits for), a subagent waiting for its background jobs, an idle
+	// pane. A subagent has one only while it runs: the end of its run drops it, and its
+	// next run, or a message steered into one, sets it again. Between two turns a chat
+	// stays as long as it is, so one handoff tried per window does; until then (the
+	// chat too short yet, the login unknown or limited, omp compacting) each window
+	// past the mark that shows sets the check off again. A handoff that failed is tried
+	// again after the session's next turn. An idle main session holds omp's title; in a
+	// run omp shows the pane working anyway.
 	const track = (ctx: ExtensionContext): void => {
 		const session = ctx.sessionManager.getSessionId();
 		if (!session) return;
@@ -834,8 +868,10 @@ export default function konvoy(pi: ExtensionAPI): void {
 	pi.on("session_start", started);
 	pi.on("session_switch", started);
 	pi.on("session_branch", started);
+	// Before each prompt, also one steered into a run under way.
 	pi.on("before_agent_start", (_event, ctx) => {
 		bind(ctx);
+		track(ctx);
 	});
 	pi.on("before_provider_request", (event, ctx) => {
 		bind(ctx);
@@ -857,6 +893,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 	// Every run starts here: a prompt, or omp going on by itself after a background job.
 	let runs = 0;
 	pi.on("agent_start", (_event, ctx) => {
+		track(ctx); // also a run without a prompt: a restored turn, a wake
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
 		for (const release of runEndsHold) release();
@@ -903,17 +940,31 @@ export default function konvoy(pi: ExtensionAPI): void {
 	// from below the mark into the limit unchecked. omp writes the handoff in the
 	// background and applies it between two turns, so the run goes on meanwhile; the
 	// pane works anyway, so the title is left alone. Not awaited: omp awaits handlers.
-	// A subagent's answer that calls no tool ends its run. omp tells extensions nothing
-	// that sets a vibe worker, which gets further runs, apart from a task subagent,
-	// which is done then: its handoff would be a request for nothing.
+	// A subagent's answer that calls no tool ends its run, and so does one that yields
+	// its result (agent_end follows). omp tells extensions nothing that sets a vibe
+	// worker, which gets further runs, apart from a task subagent, which is done then:
+	// its handoff would be a request for nothing, and so would its check (track), which
+	// its next run sets again. A yield of part of the result, after which the run goes
+	// on, leaves the handoff to the next turn.
 	pi.on("turn_end", (event, ctx) => {
 		noteAnswer(ctx, event.message);
-		if (ctx.agent?.kind === "sub" && !callsTools(event.message)) return;
+		if (ctx.agent?.kind === "sub") {
+			const tools = toolCalls(event.message);
+			if (tools.length === 0) checks.delete(ctx.sessionManager.getSessionId() ?? "");
+			if (tools.length === 0 || tools.includes("yield")) return;
+		}
 		void handOffIfDue(ctx, false);
 	});
 
 	pi.on("agent_end", (event, ctx) => {
-		// A subagent's chat is checked at its turns, and by its check (track) while idle.
+		// A subagent's chat is checked at its turns, and by its check (track) while its
+		// run goes on or waits for its background jobs, which resume it. A run that is
+		// over drops the check until the next one.
+		if (ctx.agent?.kind === "sub") {
+			if (event.awaitingAsyncWork) track(ctx);
+			else checks.delete(ctx.sessionManager.getSessionId() ?? "");
+			return;
+		}
 		if (!ownSession(ctx)) return;
 		// Another run follows at once; only background work keeps the pane from done.
 		// A session that waits for its background jobs or subagents ends no turn; its
@@ -946,6 +997,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 
 	pi.on("session_shutdown", (_event, ctx) => {
 		checks.delete(ctx.sessionManager.getSessionId() ?? "");
+		unbind(ctx);
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
 		stopWatching(ctx);

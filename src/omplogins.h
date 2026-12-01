@@ -53,10 +53,12 @@ namespace Omp
 // The PATH of the user's interactive shell, which the panes run in. Konvoy's own PATH
 // often lacks the folder omp is installed in, ~/.bun/bin set in ~/.zshrc for one.
 // prefetch() asks the shell in the background. Until its first answer, a call that
-// needs it waits for it, up to five seconds; later lookups never wait.
+// needs it waits for it, up to five seconds; later lookups never wait. omp in Konvoy's
+// own PATH is found there at once, and the shell is asked for its variable()s only,
+// in the background: nothing waits for it, and Notifier's shellAnswered() follows.
 void prefetch(const QString &shell);
 // Whether the PATH and omp are known, so executable() and installed() answer at once.
-// False while the shell is asked for the first time.
+// False while the shell is asked for the first time for omp not in Konvoy's own PATH.
 bool known();
 // omp's absolute path, empty when neither Konvoy's PATH nor the shell's finds it.
 QString executable();
@@ -65,17 +67,17 @@ bool installed();
 // since it was. Looks again in the PATH found before; with askShell also asks the
 // shell for its PATH anew, in the background, as installing bun changes it and a slow
 // shell may not have answered the first time. The PATH and omp found before stay
-// until the shell answers. True while the shell is asked: Notifier's shellAnswered()
-// follows.
+// until the shell answers. True while the shell is asked for its PATH: Notifier's
+// shellAnswered() follows.
 bool lookAgain(bool askShell = false);
-// A variable that tells omp where its store is (XDG_DATA_HOME, PI_CONFIG_DIR) as the
-// shell sets it, the panes' omp reading it there; Konvoy's own value while the shell
-// has not told it (not answered yet, or not asked: omp is in Konvoy's own PATH).
-// Never waits. Empty when unset.
+// A variable that tells omp where its store is (XDG_DATA_HOME, PI_CONFIG_DIR) or its
+// temp folder (TMPDIR, TMP, TEMP) as the shell sets it, the panes' omp reading it
+// there; Konvoy's own value while the shell has not told it (not answered yet). Never
+// waits. Empty when unset.
 QString variable(const QString &name);
-// Konvoy's environment with the shell's PATH and variable()s, for running omp: omp is
-// a bun script and needs to find bun too, and reads its logins where the panes' omp
-// does.
+// Konvoy's environment with the PATH omp is found in (the shell's, or Konvoy's own
+// when omp is there) and the shell's variable()s, for running omp: omp is a bun script
+// and needs to find bun too, and reads its logins where the panes' omp does.
 QProcessEnvironment environment();
 
 class Notifier : public QObject
@@ -104,8 +106,8 @@ struct OmpLogins {
 
 // Runs `omp usage accounts --json` for an omp agent dir (OmpDir). omp answers from its
 // own store, which it reads anew; with an auth broker set up, it first fetches the
-// broker's list of logins. It takes about half a second. One check per agent dir runs
-// at a time, and every caller of that dir shares it.
+// broker's list of logins. It usually takes about half a second. One check per agent
+// dir runs at a time, and every caller of that dir shares it.
 class OmpLoginCheck : public QObject
 {
     Q_OBJECT

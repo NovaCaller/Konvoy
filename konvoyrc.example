@@ -11,7 +11,8 @@
 #              finding omp and checking its logins run omp, not OmpCommand.
 #   OmpDir     optional, omp's agent folder, whose sessions folder holds omp's
 #              chats, ~/.omp/agent by default. Konvoy runs omp with
-#              PI_CODING_AGENT_DIR set to it.
+#              PI_CODING_AGENT_DIR set to it. A shell that sets PI_CONFIG_DIR
+#              moves omp's own default: set OmpDir to ~/$PI_CONFIG_DIR/agent then.
 #   OmpLogin   optional, the Claude login omp uses when ConfigDir has none:
 #              an email, or <email>|org:<id> when omp has the email in several
 #              organizations. konvoy --omp-logins prints the ready lines.

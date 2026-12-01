@@ -22,15 +22,18 @@ QString projectFolderName(const QString &folder);
 // config dirs (shared projects folders count once). Chats without any text are left out.
 QList<Chat> recent(const QStringList &configDirs, const QString &folder, int max = 15);
 
-// "/home/me/code/my.app" becomes "-code-my.app", as omp names the folder: relative to
-// the home or temp folder when inside one, else "--home-...--".
+// The latest omp chats in a folder, newest first, from the sessions folders of the
+// given omp agent dirs (shared ones count once). Chats without any text are left out.
+QList<Chat> recentOmp(const QStringList &ompDirs, const QString &folder, int max = 15);
+
+// The folder's name as omp names it: relative to the temp folder (as the shell's
+// TMPDIR, TMP or TEMP set it, else /tmp) or the home folder when inside one, else
+// absolute. "~/code/my.app" becomes "-code-my.app", "<tmp>/x" "-tmp-x", "/srv/x"
+// "--srv-x--".
 QString ompSessionFolderName(const QString &folder);
 
 // Whether omp keeps a session with this id for the folder, so that omp --resume finds it.
 bool ompSessionExists(const QString &ompDir, const QString &folder, const QString &id);
-
-// The same for omp, from the sessions folders of the given omp agent dirs.
-QList<Chat> recentOmp(const QStringList &ompDirs, const QString &folder, int max = 15);
 
 // "5 min ago", "3 h ago", "yesterday", "12 Oct"
 QString age(const QDateTime &time);

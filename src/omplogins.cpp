@@ -16,9 +16,13 @@
 namespace
 {
 const QString provider = QStringLiteral("anthropic");
-// The variables omp's DirResolver takes its store's place from, asked of the shell
-// with its PATH.
-const QStringList shellVariables{QStringLiteral("XDG_DATA_HOME"), QStringLiteral("PI_CONFIG_DIR")};
+// The variables omp's DirResolver takes its store's place from, and the ones its
+// session folder names take the temp folder from, asked of the shell with its PATH.
+const QStringList shellVariables{QStringLiteral("XDG_DATA_HOME"),
+                                 QStringLiteral("PI_CONFIG_DIR"),
+                                 QStringLiteral("TMPDIR"),
+                                 QStringLiteral("TMP"),
+                                 QStringLiteral("TEMP")};
 constexpr int shellTimeoutMs = 5000;
 constexpr int checkTimeoutMs = 15000;
 
@@ -96,6 +100,9 @@ std::optional<Login> loginFromFile(const QString &path)
 struct ShellPath {
     QString shell;
     QProcess *process = nullptr; // the shell asked for its PATH
+    // The shell is asked for its variables only: omp is in Konvoy's own PATH, which
+    // stays the one omp is found and run in.
+    bool variablesOnly = false;
     // path and omp are found. A lookup again keeps them until the shell answers.
     bool known = false;
     QStringList path;
@@ -132,7 +139,7 @@ std::optional<QString> markedValue(const QString &out, const QString &name)
 }
 
 // The shell has answered, or ended or was given up without an answer: the PATH and omp
-// are known.
+// are known. Asked for its variables only, it changes neither.
 void takeShell(QProcess *process)
 {
     ShellPath &s = shellPath();
@@ -142,7 +149,20 @@ void takeShell(QProcess *process)
     s.process = nullptr;
     const QString out = QString::fromLocal8Bit(process->readAllStandardOutput());
     process->deleteLater();
-    const QStringList path = markedValue(out, QStringLiteral("PATH")).value_or(QString()).split(QLatin1Char(':'), Qt::SkipEmptyParts);
+    const std::optional<QString> pathValue = markedValue(out, QStringLiteral("PATH"));
+    for (const QString &name : shellVariables) {
+        if (const std::optional<QString> value = markedValue(out, name)) {
+            s.variables.insert(name, *value);
+        }
+    }
+    if (s.variablesOnly) {
+        if (!pathValue) {
+            qWarning("konvoy: could not read the variables of %s; omp's store is looked for with Konvoy's own", qPrintable(s.shell));
+        }
+        Q_EMIT Omp::Notifier::instance()->shellAnswered();
+        return;
+    }
+    const QStringList path = pathValue.value_or(QString()).split(QLatin1Char(':'), Qt::SkipEmptyParts);
     if (!path.isEmpty()) {
         s.path = path;
     } else if (s.known) {
@@ -151,25 +171,29 @@ void takeShell(QProcess *process)
         qWarning("konvoy: could not read the PATH of %s; looking for omp in Konvoy's own PATH only", qPrintable(s.shell));
         s.path = ownPath();
     }
-    for (const QString &name : shellVariables) {
-        if (const std::optional<QString> value = markedValue(out, name)) {
-            s.variables.insert(name, *value);
-        }
-    }
     s.omp = QStandardPaths::findExecutable(QStringLiteral("omp"), s.path);
     s.known = true;
     Q_EMIT Omp::Notifier::instance()->shellAnswered();
 }
 
-void startShell()
+// Asks the shell in the background. A full ask while one for the variables only runs
+// joins it, and its answer is taken whole.
+void startShell(bool variablesOnly = false)
 {
     ShellPath &s = shellPath();
     if (s.process) {
+        s.variablesOnly = s.variablesOnly && variablesOnly;
         return;
     }
+    s.variablesOnly = variablesOnly;
     if (s.shell.isEmpty()) {
         s.shell = qEnvironmentVariable("SHELL", QStringLiteral("/bin/sh"));
     }
+    // The handlers run in the Notifier's context. At quit the application deletes its
+    // children, and a shell still running reports finished from its destructor: once
+    // the Notifier is gone, that no longer reaches takeShell(). Made here, before the
+    // process, it is never created anew while the application is torn down.
+    Omp::Notifier *notifier = Omp::Notifier::instance();
     auto *process = new QProcess(QCoreApplication::instance());
     s.process = process;
     process->setProgram(s.shell);
@@ -188,10 +212,10 @@ void startShell()
     process->setChildProcessModifier([] {
         ::setsid();
     });
-    QObject::connect(process, &QProcess::finished, process, [process] {
+    QObject::connect(process, &QProcess::finished, notifier, [process] {
         takeShell(process);
     });
-    QObject::connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError error) {
+    QObject::connect(process, &QProcess::errorOccurred, notifier, [process](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
             takeShell(process);
         }
@@ -203,17 +227,25 @@ void startShell()
     process->start();
 }
 
+// omp where Konvoy finds it itself is known at once. The shell is still asked, in the
+// background, for the variables the panes' omp runs with.
+bool takeOwnOmp()
+{
+    ShellPath &s = shellPath();
+    s.omp = QStandardPaths::findExecutable(QStringLiteral("omp"));
+    if (s.omp.isEmpty()) {
+        return false;
+    }
+    s.path = ownPath();
+    s.known = true;
+    startShell(true);
+    return true;
+}
+
 const ShellPath &resolved()
 {
     ShellPath &s = shellPath();
-    if (s.known) {
-        return s;
-    }
-    // omp where Konvoy finds it itself needs no shell.
-    s.omp = QStandardPaths::findExecutable(QStringLiteral("omp"));
-    if (!s.omp.isEmpty()) {
-        s.path = ownPath();
-        s.known = true;
+    if (s.known || takeOwnOmp()) {
         return s;
     }
     // The first lookup only: a caller that needs the answer before the shell gave it
@@ -332,11 +364,9 @@ void prefetch(const QString &shell)
         return;
     }
     s.shell = shell;
-    if (!QStandardPaths::findExecutable(QStringLiteral("omp")).isEmpty()) {
-        resolved(); // found without the shell
-        return;
+    if (!takeOwnOmp()) {
+        startShell();
     }
-    startShell();
 }
 
 QString executable()
@@ -357,7 +387,7 @@ bool known()
 bool lookAgain(bool askShell)
 {
     ShellPath &s = shellPath();
-    if (s.process) {
+    if (s.process && !s.variablesOnly) {
         return true; // the shell is being asked
     }
     if (!s.known) {

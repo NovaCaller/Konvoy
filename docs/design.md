@@ -76,12 +76,14 @@ factory default, listed first.
   it (see "Logins"). `--open A:<folder>` takes the same rule, with no syntax of
   its own.
 * **Where omp is.** Konvoy's own PATH often lacks omp's folder (`~/.bun/bin`,
-  added in `~/.zshrc`). So when Konvoy does not find `omp` itself, it asks the
-  user's interactive shell once at start, in the background, as the panes would
-  run it, for its PATH, `XDG_DATA_HOME` and `PI_CONFIG_DIR`. It runs omp with
-  that PATH (omp is a bun script and needs to find bun too) and with those two
-  variables, which pick omp's store (see the chats row and "Logins"). Until the
-  shell has answered, omp is pending; the shell is given 5 s at most, then Konvoy
+  added in `~/.zshrc`). So Konvoy asks the user's interactive shell once at
+  start, in the background, as the panes would run it, for its PATH,
+  `XDG_DATA_HOME`, `PI_CONFIG_DIR`, `TMPDIR`, `TMP` and `TEMP`. When Konvoy
+  finds `omp` itself, it keeps its own PATH and takes only the variables. It
+  runs omp with that PATH (omp is a bun script and needs to find bun too) and
+  with those variables, which pick omp's store and the temp folder its chat
+  folder names start from (see the chats row and "Logins"). Until the shell has
+  told the PATH, omp is pending; the shell is given 5 s at most, then Konvoy
   goes on with its own PATH. Detection and the login check run `omp` itself, not
   `OmpCommand`, so `omp` must be on Konvoy's PATH or the interactive shell's;
   `OmpCommand` only changes what the pane runs. Konvoy unsets `OMP_PROFILE` and
@@ -164,8 +166,10 @@ so the run goes on meanwhile. The chat goes on from the handoff document and
 the latest messages, which is what gets sent again later. Once per window
 and chat, subagents included: a task subagent or vibe worker shares the
 extension and the login of its omp process. A subagent's answer that calls
-no tool ends its run and is not checked: a task subagent is done then, and
-omp tells extensions nothing that sets a vibe worker apart from one. A chat
+no tool, or only `yield`, ends its run and is not checked; once its run has
+ended, a subagent is left out of the checks below until a new prompt or
+directive starts it again, so a task subagent that waits to be parked gets
+no handoff, while a vibe worker is checked for every directive. A chat
 that ends no turn for a
 while (a director waiting for its vibe workers, a session waiting for its
 background jobs or in a long tool call, an idle worker) is checked once a
@@ -213,7 +217,7 @@ pane's event file as the hook:
 | `session_start`, `session_switch`, `session_branch`, `before_agent_start`, `before_provider_request` | (binds the session to the account's login, see "Logins") |
 | `turn_end`, `agent_end` | (checks for a handoff, see "Logins") |
 | `after_provider_response` | (the login's windows from the rate-limit headers, for the handoff; a window past the mark has every session check and the pane say so) |
-| `input` of a typed `/compact` or `/handoff` (during a run: from the run's end), `session_compact`, `auto_compaction_start`, `auto_compaction_end` | (holds omp's working title while omp compacts; a run that starts ends a handoff's hold, as omp shows it working then) |
+| `input` of a typed `/compact` (during a run: from the run's end) or `/handoff` (at once), `session_compact`, `auto_compaction_start`, `auto_compaction_end` | (holds omp's working title while omp compacts; a run that starts ends a handoff's hold, as omp shows it working then) |
 
 The extension gets the account from Konvoy in the environment:
 `KONVOY_ACCOUNT_DIR` (empty for an omp-only account), `KONVOY_ACCOUNT_NAME`,
@@ -226,19 +230,29 @@ snapshot: the same key `omp usage accounts` lists and `sessions.restrict`
 matches (a login stored before omp kept organizations has the email alone).
 Should none or several match after all, or the lookup fail, it restricts the
 session to no Claude login, says so once, and looks again at the session's
-next run or request, so a `/login` in the pane takes effect at once.
+next run or request, so a `/login` in the pane takes effect at once. Side
+requests that omp sends under a provider session id of their own (its
+advisor) are restricted at their first request, which names that id; omp
+picks that request's login before extensions see it, so the first one can
+still go out on another login, and its rate-limit headers are left out when
+their resets do not match the login's own usage report. The restrictions are
+lifted at `session_shutdown`.
 
-After each run and every 5 minutes it writes the bound login's 5 hour and 7
-day windows and saved resets as the pane's usage report (see "Usage block"),
-only when they changed, with `as_of`, when omp fetched them. It reads them
-through omp's usage cache, which keeps each login's report for 5 minutes for
-all omp processes. When that cache is stale, the read can make omp fetch fresh
-numbers. The usage helper ranks the report by
-`as_of`, so numbers omp fetched minutes ago do not replace newer ones from a
-Claude pane of the same account; the saved resets come from the newest omp
-report and go when it has none. Once Konvoy has closed the pane (its event file
-is gone), the extension writes no more reports, also not one whose numbers were
-still on their way.
+It writes the bound login's 5 hour and 7 day windows and saved resets as the
+pane's usage report (see "Usage block") from two sources. From the rate-limit
+headers of each Claude answer of any session in the omp process, when the
+numbers change and else once a minute at most, with `as_of` the time of the
+answer: so the usage bar shows the numbers the handoff goes by. And after each
+run and every 5 minutes from omp's usage report, only when it changed, with
+`as_of` when omp fetched it; such a report older than the latest headers is not
+written. omp's usage cache keeps each login's report for 5 minutes for all omp
+processes; when it is stale, the read can make omp fetch fresh numbers. The
+usage helper ranks the report by `as_of`, so numbers omp fetched minutes ago do
+not replace newer ones from a Claude pane of the same account. The saved
+resets come from omp's report; a report from headers carries the last ones it
+had, or none before the first usage report, which leaves the helper's as they
+are. Once Konvoy has closed the pane (its event file is gone), the extension
+writes no more reports, also not one whose numbers were still on their way.
 
 omp binds an extension to each of its subagents too; only the main session
 counts, and a dialog only when the session has the terminal UI. A subagent's
@@ -486,6 +500,11 @@ cannot take away that pane's done.
    - Every event from a claude that runs inside another agent in the pane, a
      claude or an omp, such as a `claude -p` that a chat starts. It inherits the
      pane's environment but is not the pane's chat.
+   - Every event from a claude whose process tree does not lead up to Konvoy,
+     such as one that omp's daemon (`omp daemon`) runs for a service or a PTY.
+   - Every event in an omp pane: Konvoy sets `KONVOY_HARNESS` (`claude`, `omp`
+     or `program`) for every pane, and no claude is an omp pane's own chat,
+     also not one typed into its shell after omp ended.
 3. **The processes.** Every 2 seconds a pane checks whether its claude process
    is still the same. A new one means an account switch, none means exited.
    When a background task ends, Claude starts a turn by itself (it fires
@@ -603,25 +622,30 @@ row says from when the numbers are.
 * The header says when the file itself has stopped updating.
 * **omp panes.** Konvoy's omp extension writes the same report for the
   login its pane is bound to, with the account's key in place of the config
-  dir, when omp fetched the numbers (`as_of`, omp caches them for minutes),
-  and the saved resets omp knows (their count and when the first expires,
-  from omp's `resetCredits`):
+  dir, when its numbers are from (`as_of`: the answer whose rate-limit headers
+  it read, or omp's fetch, which omp caches for minutes), and the saved resets
+  omp knows (their count, when the first expires, and each credit's expiry and
+  count, from omp's `resetCredits`):
 
   ```
   {"account": "B", "as_of": 1791944712.4,
    "five_hour": {"percent": 32.1, "resets_at": 1791945000},
    "seven_day": {"percent": 68, "resets_at": 1792393200},
-   "resets": {"available": 1, "expires_at": 1793000000}}
+   "resets": {"available": 2, "expires_at": 1793000000,
+              "expiring": [[1793000000, 1], [1794000000, 1]]}}
   ```
 
   The helper matches a report by its account key first, else by its config
   dir: Claude Code's reports know only `CLAUDE_CONFIG_DIR` and must keep
   following `/switch`. The newest numbers of an account win: an omp report
   counts from its `as_of`, a status line's from when its file was written.
-  The saved resets come from the newest omp report, which drops them when it
-  has none, and the extra command's resets win over omp's. An omp-only account has no config dir, so
-  Konvoy passes it as `--account KEY=`: no saved numbers, no extra command,
-  only its omp panes.
+  The saved resets come from the newest omp report that has the `resets` key
+  (`"available": 0` when there are none; a report without the key does not
+  know them yet and changes nothing). A credit whose expiry passed is taken
+  off the count; the resets go when the account's only live report is a
+  status line, and the extra command's resets win over omp's. An omp-only
+  account has no config dir, so Konvoy passes it as `--account KEY=`: no
+  saved numbers, no extra command, only its omp panes.
 
 ## Closing and restoring
 
