@@ -52,6 +52,13 @@
  *    the extension asks for one after that. A report says when its numbers are from
  *    (the answer, or omp's fetch), so the helper ranks it by that time; an omp report
  *    older than the latest headers is not written.
+ *
+ * 5. Pauses. When omp waits a minute or longer before it retries a request (a used-up
+ *    window with omp's retry.waitForUsageReset, or a long retry-after), its run stays
+ *    open and its title spins, though nothing happens until then. The extension sends
+ *    a Paused event with the end of the wait (epoch seconds) in the background_tasks
+ *    field, and a Resumed event when the retry ends, done or cancelled. Subagents
+ *    count too: the main session waits for them meanwhile.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -82,6 +89,9 @@ const WINDOWS = [
 // The rate-limit headers of an answer this old count as absent: the handoff check then
 // reads omp's usage report.
 const HEADERS_FRESH_MS = 2 * 60_000;
+// A wait before a retry at least this long shows the pane paused. omp's own backoff
+// stays below 10 s; a wait for a window's reset takes minutes to days.
+const PAUSE_MS = 60_000;
 
 const lower = (value: unknown): string => (typeof value === "string" ? value.trim().toLowerCase() : "");
 
@@ -372,6 +382,8 @@ const prompted = new Set<string>();
 // Windows the pane told the user of, past the mark or used up, and how it tells.
 const noticed = new Set<string>();
 let notice: ((window: LimitWindow) => void) | undefined;
+// Sessions of the omp process that wait before a retry, and when each wait ends.
+const pauses = new Map<string, number>();
 
 export default function konvoy(pi: ExtensionAPI): void {
 	const pane = process.env.KONVOY_PANE;
@@ -840,6 +852,18 @@ export default function konvoy(pi: ExtensionAPI): void {
 		for (const check of checks.values()) check(due);
 	};
 
+	// ------------------------------------------------------------------ pauses
+
+	// The pane is paused while any session waits; it says until the last wait ends.
+	const reportPause = (ctx: ExtensionContext): void => {
+		const until = Math.max(0, ...pauses.values());
+		if (until > 0) write(ctx, "Paused", "", (until / 1000).toFixed(3));
+		else write(ctx, "Resumed");
+	};
+	const unpause = (ctx: ExtensionContext): void => {
+		if (pauses.delete(ctx.sessionManager.getSessionId() ?? "")) reportPause(ctx);
+	};
+
 	// ------------------------------------------------------------------ omp events
 
 	// A session starts, or the pane goes on with another one (/new, /resume, a branch).
@@ -935,6 +959,15 @@ export default function konvoy(pi: ExtensionAPI): void {
 		compacting.delete(ctx.sessionManager.getSessionId() ?? "");
 		if (ownSession(ctx)) releaseBusy(ctx);
 	});
+	// omp waits out the delay between these two; a retry that fails again starts anew.
+	pi.on("auto_retry_start", (event, ctx) => {
+		if (event.delayMs < PAUSE_MS) return unpause(ctx);
+		pauses.set(ctx.sessionManager.getSessionId() ?? "", Date.now() + event.delayMs);
+		reportPause(ctx);
+	});
+	pi.on("auto_retry_end", (_event, ctx) => {
+		unpause(ctx);
+	});
 
 	// Each turn ends here, also in the middle of a run: one long run would otherwise go
 	// from below the mark into the limit unchecked. omp writes the handoff in the
@@ -996,6 +1029,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
+		unpause(ctx);
 		checks.delete(ctx.sessionManager.getSessionId() ?? "");
 		unbind(ctx);
 		if (!ownSession(ctx)) return;

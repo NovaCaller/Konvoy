@@ -20,7 +20,8 @@ the background and one is still at work.*
   Code does works as usual
 * A card per session in the sidebar with its state, whether it works, waits
   for a permission or an answer, is done, still has tasks running in the
-  background or has ended
+  background, waits for its limit to reset (omp, which sleeps until then) or
+  has ended
 * A session only looks selected while your typing goes into it. A click on the
   sidebar's empty space deselects them all, so one that finishes in plain
   sight still shows done

@@ -10,6 +10,7 @@ enum class PaneState {
     Starting,
     Working,
     Background, // the turn is over, but shells, monitors or subagents still run
+    Paused, // omp waits for a limit to reset (or a long retry-after) before it goes on
     Permission,
     Question,
     Done,

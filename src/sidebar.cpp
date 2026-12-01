@@ -48,6 +48,14 @@ QString shortDuration(qint64 msecs)
     return QStringLiteral("%1d").arg(minutes / (24 * 60));
 }
 
+// When a paused pane goes on: the time, with the day when that is not today.
+QString pausedUntil(const Pane *pane)
+{
+    const QDateTime until = QDateTime::fromMSecsSinceEpoch(pane->pausedUntil());
+    const QString format = until.date() == QDate::currentDate() ? QStringLiteral("HH:mm") : QStringLiteral("ddd HH:mm");
+    return QStringLiteral("until ") + until.toString(format);
+}
+
 QString stateLabel(const Pane *pane)
 {
     const QString since = shortDuration(QDateTime::currentMSecsSinceEpoch() - pane->stateSince());
@@ -59,6 +67,9 @@ QString stateLabel(const Pane *pane)
         const qsizetype n = pane->backgroundTasks().size();
         return (n == 1 ? QStringLiteral("1 task running") : QStringLiteral("%1 tasks running").arg(n)) + QStringLiteral(" · ") + since;
     }
+    if (state == PaneState::Paused) {
+        return Theme::stateText(state) + QLatin1Char(' ') + pausedUntil(pane);
+    }
     return since;
 }
 
@@ -67,6 +78,9 @@ QString paneTooltip(const Pane *pane, const QString &hint)
     QString state = Theme::stateText(pane->state());
     if (pane->state() == PaneState::Background) {
         state += QStringLiteral(": ") + pane->backgroundTasks().join(QStringLiteral(", "));
+    }
+    if (pane->state() == PaneState::Paused) {
+        state += QLatin1Char(' ') + pausedUntil(pane);
     }
     const QString where = pane->isProgram() ? pane->title() : Config::collapseHome(pane->folder()) + QLatin1Char('\n') + pane->shownTitle();
     return QStringLiteral("%1 · %2\n%3\n\n%4").arg(pane->account().name, where, state, hint);
@@ -211,7 +225,8 @@ void CardList::paintCard(QPainter &p, const Pane *pane, const QRectF &r, int num
     p.drawText(QRectF(r.right() - 18, line1 - 10, 12, 20), Qt::AlignVCenter | Qt::AlignRight, number <= 9 ? QString::number(number) : QString());
     const QString label = stateLabel(pane);
     const int labelWidth = smallMetrics.horizontalAdvance(label);
-    p.setPen(Theme::needsYou(state) || state == PaneState::Exited || state == PaneState::Background ? stateColor : dim);
+    const bool stateTinted = Theme::needsYou(state) || state == PaneState::Exited || state == PaneState::Background || state == PaneState::Paused;
+    p.setPen(stateTinted ? stateColor : dim);
     p.drawText(QRectF(r.right() - 24 - labelWidth, line1 - 10, labelWidth + 2, 20), Qt::AlignVCenter | Qt::AlignLeft, label);
 
     const qreal folderX = r.x() + 56;

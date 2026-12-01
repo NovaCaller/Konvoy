@@ -343,6 +343,7 @@ void MainWindow::closePane(Pane *pane)
         const PaneState state = pane->state();
         const QString doing = state == PaneState::Working  ? QStringLiteral("Claude is working")
             : state == PaneState::Background               ? QStringLiteral("Background tasks still run")
+            : state == PaneState::Paused                   ? QStringLiteral("omp waits for its limit to reset")
                                                            : QStringLiteral("Claude is waiting for you");
         const auto answer = QMessageBox::question(this,
                                                   QStringLiteral("Close pane"),

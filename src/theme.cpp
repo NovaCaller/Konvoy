@@ -29,6 +29,8 @@ QColor stateColor(PaneState state)
         return QColor(61, 174, 233);
     case PaneState::Background:
         return QColor(41, 128, 185);
+    case PaneState::Paused:
+        return QColor(155, 89, 182);
     case PaneState::Permission:
         return QColor(246, 116, 0);
     case PaneState::Question:
@@ -53,6 +55,8 @@ QString stateText(PaneState state)
         return QStringLiteral("working");
     case PaneState::Background:
         return QStringLiteral("in background");
+    case PaneState::Paused:
+        return QStringLiteral("paused");
     case PaneState::Permission:
         return QStringLiteral("needs permission");
     case PaneState::Question:
@@ -106,6 +110,15 @@ void paintStateIcon(QPainter &p, QPointF c, PaneState state, qreal r)
         for (int i = -1; i <= 1; ++i) {
             p.drawEllipse(QPointF(c.x() + i * 3.2, c.y()), 1.15, 1.15);
         }
+        break;
+    }
+    case PaneState::Paused: {
+        p.setPen(Qt::NoPen);
+        p.setBrush(col);
+        p.drawEllipse(c, r, r);
+        p.setBrush(Qt::white);
+        p.drawRoundedRect(QRectF(c.x() - 2.9, c.y() - 3, 2, 6), 0.6, 0.6);
+        p.drawRoundedRect(QRectF(c.x() + 0.9, c.y() - 3, 2, 6), 0.6, 0.6);
         break;
     }
     case PaneState::Permission: {

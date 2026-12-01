@@ -85,6 +85,9 @@ public:
     QString sessionId() const { return m_sessionId; }
     // Kinds of the tasks still running after the turn ("shell", "subagent", ...).
     QStringList backgroundTasks() const { return m_backgroundTasks; }
+    // When a pause (omp waiting before a retry, see PaneState::Paused) ends, in ms since
+    // the epoch; only meaningful while the state is paused.
+    qint64 pausedUntil() const { return m_pausedUntil; }
 
     // Working, waiting for an answer or running background tasks: closing such a
     // pane asks first.
@@ -206,6 +209,7 @@ private:
     PaneState m_dialogState = PaneState::Question; // what that hook said the dialog wants
     qint64 m_answerKeyAt = 0;
     QStringList m_backgroundTasks;
+    qint64 m_pausedUntil = 0;    // omp's extension: the end of a wait before a retry
     int m_quietChecks = 0;       // checks in a row without a background shell
     bool m_programSeen = false;  // a program pane's program has run
 };

@@ -34,6 +34,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <optional>
 
@@ -886,6 +887,10 @@ void Pane::applyEvent(const QStringList &fields)
     // A dialog event from before Claude last started working again was answered already.
     const bool fresh = !ok || at >= m_workingSince;
     const bool asks = tool == QLatin1String("AskUserQuestion") || tool == QLatin1String("ExitPlanMode");
+    if (event == QLatin1String("SessionStart") || event == QLatin1String("UserPromptSubmit") || event == QLatin1String("Stop")
+        || event == QLatin1String("StopFailure") || event == QLatin1String("SessionEnd") || event == QLatin1String("Resumed")) {
+        m_pausedUntil = 0; // the wait is over, or the run it held up is
+    }
     if (event == QLatin1String("SessionStart")) {
         m_exited = false;
         m_hookState = PaneState::Idle;
@@ -919,6 +924,16 @@ void Pane::applyEvent(const QStringList &fields)
         m_backgroundTasks = userTasks(fields.value(6));
         m_hookState = m_backgroundTasks.isEmpty() ? PaneState::Done : PaneState::Background;
         m_seen = false;
+    } else if (event == QLatin1String("Paused")) {
+        // omp waits before a retry: when the wait ends, in epoch seconds, in the
+        // background_tasks field. omp then goes on by itself, without an event.
+        bool untilOk = false;
+        const qint64 until = qint64(QString(fields.value(6)).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&untilOk) * 1000);
+        const qint64 left = until - QDateTime::currentMSecsSinceEpoch();
+        if (untilOk && left > 0) {
+            m_pausedUntil = until;
+            QTimer::singleShot(int(qMin<qint64>(left + 100, std::numeric_limits<int>::max())), this, &Pane::recompute);
+        }
     } else if (event == QLatin1String("SessionEnd")) {
         m_exited = true;
     }
@@ -934,6 +949,9 @@ void Pane::recompute()
     PaneState s = PaneState::Starting;
     if (m_exited) {
         s = PaneState::Exited;
+    } else if (m_pausedUntil > now) {
+        // omp's run stays open and its title may spin, but nothing happens until then.
+        s = PaneState::Paused;
     } else if (m_animating) {
         s = PaneState::Working;
     } else {
@@ -962,6 +980,7 @@ void Pane::recompute()
             s = PaneState::Background;
             break;
         case PaneState::Idle:
+        case PaneState::Paused: // only the pause time sets it
             s = PaneState::Idle;
             break;
         case PaneState::Starting:
@@ -1020,7 +1039,7 @@ void Pane::resizeEvent(QResizeEvent *event)
 
 bool Pane::isBusy() const
 {
-    return m_state == PaneState::Working || m_state == PaneState::Background || Theme::needsYou(m_state);
+    return m_state == PaneState::Working || m_state == PaneState::Background || m_state == PaneState::Paused || Theme::needsYou(m_state);
 }
 
 void Pane::markSeen()

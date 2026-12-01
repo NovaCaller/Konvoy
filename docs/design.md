@@ -213,6 +213,8 @@ pane's event file as the hook:
 | `tool_execution_start` of the `ask` tool | `PreToolUse` as `AskUserQuestion`: question |
 | `plan_review_requested` | `PreToolUse` as `ExitPlanMode`: question |
 | `agent_end`, unless another run follows at once | `Stop` with the background jobs still running |
+| `auto_retry_start` waiting a minute or longer (a used-up window with omp's `retry.waitForUsageReset`, or a long retry-after), in any session | `Paused` with the end of the wait in epoch seconds in the background_tasks field |
+| `auto_retry_end` of a paused session, once no session waits | `Resumed` |
 | `session_shutdown` | `SessionEnd` |
 | `session_start`, `session_switch`, `session_branch`, `before_agent_start`, `before_provider_request` | (binds the session to the account's login, see "Logins") |
 | `turn_end`, `agent_end` | (checks for a handoff, see "Logins") |
@@ -436,6 +438,7 @@ Copy, paste and search come from the embedded Konsole terminal.
 |---|---|---|
 | working | animated | Claude is running |
 | in background | blue, three dots | the turn is over, but background shells, monitors or subagents still run |
+| paused | purple, pause bars | omp waits for a limit to reset before it retries; the card says until when |
 | needs permission | strong colour | a permission dialog is open |
 | question | strong colour | Claude asks you something (question or plan approval) |
 | done | green | Claude finished and you have not looked yet |
@@ -518,6 +521,12 @@ cannot take away that pane's done.
    waits and the user presses Enter, Esc or a digit in that pane, and Claude
    neither starts working nor reports anything within 2 seconds, the dialog
    is taken as dismissed and the pane turns idle.
+5. **omp's pauses.** A `Paused` event from Konvoy's extension shows paused
+   until the time it carries, even while omp's title spins: the run stays
+   open while omp sleeps until a limit resets, but nothing happens. At that
+   time the pane goes back to what the title and the hooks say. `Resumed`,
+   `UserPromptSubmit`, `Stop`, `SessionStart` and `SessionEnd` end the pause
+   earlier. Closing a paused pane asks first.
 
 A dialog hook older than the last start of work is ignored, it was answered.
 A pane that finishes while it has focus in the active window goes straight
