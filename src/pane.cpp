@@ -505,7 +505,9 @@ QString Pane::launchCommand(const QString &resumeSession, bool *resumes) const
 
 void Pane::checkHarness(qint64 maxAgeMs, const std::function<void(const HarnessCheck &)> &next)
 {
-    // Only omp needs its logins read; everything else is known at once.
+    // Only omp needs its logins read; everything else is known at once. Omp::installed()
+    // waits for the shell's first answer if need be, so no check below finds omp pending
+    // for want of its place (Harnesses::check), only for want of its logins.
     OmpLoginCheck *check = OmpLoginCheck::instance();
     if (!isOmp() || !Harnesses::offered(m_account, Harness::Omp) || !Omp::installed()) {
         next(Harnesses::check(m_account, m_harness, nullptr));
@@ -599,8 +601,10 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
     const bool refused = !isProgram() && check.state != HarnessCheck::State::Works;
     bool resumes = false;
     const QString command = refused ? refusalCommand(check) : launchCommand(resumeSession, &resumes);
-    if (!refused && !resumes) {
+    if (!refused && !resumes && !m_sessionId.isEmpty()) {
+        // The chat to continue is gone: the saved layout forgets it too.
         m_sessionId.clear();
+        Q_EMIT sessionChanged();
     }
     // Konsole expands $VARIABLES in a program's arguments with Konvoy's own
     // environment, so the pane's settings travel as environment variables to a
@@ -704,14 +708,16 @@ void Pane::setCaption(const QString &caption)
             // The label only. Without the symbols the state comes from the extension's
             // events alone, as for a Claude pane without titles. Konvoy's extension
             // shows omp's working form while omp compacts, also with titleState off,
-            // so a spin it showed ends here.
+            // so a spin it showed ends here, and its symbol told nothing: the symbols
+            // are off.
             const QRegularExpressionMatch plain = ompPlainTitlePattern().match(trimmed);
             if (plain.hasMatch()) {
+                m_titleSeen = false;
                 takeTitle(plain.captured(1).trimmed());
                 if (m_animating) {
                     stopSpinning();
-                    recompute();
                 }
+                recompute();
             }
             return;
         }
@@ -798,7 +804,8 @@ void Pane::stopSpinning()
     if (m_quietSpin) {
         m_quietSpin = false;
         m_hookState = m_quietState;
-        m_seen = m_quietSeen;
+        // A look meanwhile counts: the spin cleared m_seen, and only markSeen sets it.
+        m_seen = m_quietSeen || m_seen;
     }
 }
 
@@ -1082,8 +1089,8 @@ bool Pane::eventFilter(QObject *watched, QEvent *event)
 {
     // Enter, Esc or a digit while a dialog waits: if Claude neither starts working
     // nor reports anything soon after, the dialog was declined or dismissed.
-    // A program's and omp's titles say when a dialog closed.
-    if (event->type() == QEvent::KeyPress && Theme::needsYou(m_state) && !isProgram() && !isOmp()) {
+    // A program's titles say when a dialog closed, and omp's while they carry its symbols.
+    if (event->type() == QEvent::KeyPress && Theme::needsYou(m_state) && !isProgram() && !(isOmp() && m_titleSeen)) {
         const int key = static_cast<QKeyEvent *>(event)->key();
         if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Escape || (key >= Qt::Key_1 && key <= Qt::Key_9)) {
             m_answerKeyAt = QDateTime::currentMSecsSinceEpoch();

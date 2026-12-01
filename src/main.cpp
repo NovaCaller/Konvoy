@@ -21,6 +21,9 @@ namespace
 {
 // A Konvoy started from inside a Claude Code session (or any shell that ran one)
 // inherits CLAUDECODE, CLAUDE_CONFIG_DIR and friends. The panes must start clean.
+// An omp profile inherited from an omp session (OMP_PROFILE, PI_PROFILE) makes omp
+// ignore PI_CODING_AGENT_DIR, so the login check and the panes would use the profile's
+// store instead of the account's OmpDir.
 void clearClaudeEnvironment()
 {
     const QStringList env = QProcessEnvironment::systemEnvironment().keys();
@@ -29,6 +32,8 @@ void clearClaudeEnvironment()
             qunsetenv(name.toLocal8Bit().constData());
         }
     }
+    qunsetenv("OMP_PROFILE");
+    qunsetenv("PI_PROFILE");
 }
 
 // konvoy --omp-logins: one ready OmpLogin line for each Claude login omp keeps, per omp
@@ -67,15 +72,20 @@ int printOmpLogins(const Config &config)
             QStringList ambiguous;
             for (const Account &account : config.accounts()) {
                 const std::optional<Login> named = Logins::named(account);
-                if (account.ompDir != dir || !named || !named->matches(login)) {
+                if (account.ompDir != dir || !named) {
                     continue;
                 }
-                // Harnesses::check refuses an OmpLogin matching more than one login (a bare email with several organizations).
-                const qsizetype matching = std::count_if(logins->logins.cbegin(), logins->logins.cend(), [&named](const Login &other) {
-                    return named->matches(other);
+                // The same rule as Harnesses::check, which refuses a login matching more
+                // than one (an email alone with several organizations).
+                const QList<Login> found = Logins::matching(*named, logins->logins);
+                const bool uses = std::any_of(found.cbegin(), found.cend(), [&login](const Login &other) {
+                    return other.key() == login.key();
                 });
+                if (!uses) {
+                    continue;
+                }
                 const QString who = QStringLiteral("%1 (%2)").arg(account.key, account.name);
-                (matching > 1 ? ambiguous : users).append(who);
+                (found.size() > 1 ? ambiguous : users).append(who);
             }
             QStringList notes;
             if (!users.isEmpty()) {

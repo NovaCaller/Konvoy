@@ -17,7 +17,9 @@
  *    another login, not even when this one hits its limit. omp may still spend a saved
  *    reset on this login, as its claudeResets settings allow. Konvoy starts omp only
  *    once it has found that login in omp; should it be missing anyway, the session can
- *    reach no Claude login until it is there (a /login in the pane).
+ *    reach no Claude login until it is there (a /login in the pane). Side agents that
+ *    omp runs under a session id of their own (the advisor) are bound at their first
+ *    request, which may still go out on another login.
  *
  * 3. Handoff. A prompt cache belongs to one login and lasts at most an hour, so a long
  *    chat that waits out a limit, or moves to another account, is sent again in full.
@@ -38,14 +40,16 @@
  *    once per window, also when no chat is long enough for a handoff, and once more
  *    when the window is used up.
  *
- * 4. Usage. After each turn and every 5 minutes it writes the login's 5 hour and 7 day
- *    windows and saved resets as the pane's report for Konvoy's usage helper, as
- *    konvoy-statusline does for Claude Code, under the account's key
- *    (KONVOY_ACCOUNT_KEY). The numbers are the ones omp has: its usage reports are
- *    cached per login for 5 minutes, shared by all omp processes, and the extension
- *    never asks for fresh ones, so omp fetches no more often than its status line
- *    already makes it. The report says when omp fetched them, so the helper ranks it
- *    against a Claude Code pane's by that time, not by when the file was written.
+ * 4. Usage. It writes the login's 5 hour and 7 day windows and saved resets as the
+ *    pane's report for Konvoy's usage helper, as konvoy-statusline does for Claude
+ *    Code, under the account's key (KONVOY_ACCOUNT_KEY): from the rate-limit headers
+ *    of each Claude answer of any session (when they change, else once a minute at
+ *    most), so the usage bar shows the numbers the handoff goes by, and from omp's
+ *    usage report after each run and every 5 minutes. omp caches those reports per
+ *    login for 5 minutes, shared by all omp processes, and the extension never asks
+ *    for fresh ones. A report says when its numbers are from (the answer, or omp's
+ *    fetch), so the helper ranks it by that time; an omp report older than the
+ *    latest headers is not written.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -232,6 +236,42 @@ export function withKnownResets(windows: readonly LimitWindow[], now = Date.now(
 	});
 }
 
+// The reset of each window in the login's own usage report, which omp matches to the
+// login, for the whole omp process.
+const reportResets = new Map<string, number>();
+
+// Whether the windows in an answer's headers can be the login's: every reset the
+// login's usage report gives for a window that has not reset yet matches theirs to
+// the minute. An answer served by another login (a request omp sent under a session
+// id the extension had not bound yet) shows that login's resets.
+export function loginResets(windows: readonly LimitWindow[], now = Date.now(), known = reportResets): boolean {
+	return windows.every(window => {
+		const reset = known.get(window.id);
+		return reset === undefined || reset <= now || window.resetsAt === undefined || Math.abs(window.resetsAt - reset) <= 60_000;
+	});
+}
+
+// The windows of the login's usage report, whose resets are taken as the login's.
+function fromReport(windows: LimitWindow[], now = Date.now()): LimitWindow[] {
+	for (const window of windows) if (window.resetsAt !== undefined && window.resetsAt > now) reportResets.set(window.id, window.resetsAt);
+	return withKnownResets(windows, now);
+}
+
+// The provider session id and the account a Claude request goes out under: omp puts
+// both in the request's metadata.user_id, a JSON text, as Claude Code does.
+export function requestIdentity(payload: unknown): { session: string; account: string } | undefined {
+	const userId = field(field(payload, "metadata"), "user_id");
+	if (typeof userId !== "string") return undefined;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(userId);
+	} catch {
+		return undefined;
+	}
+	const session = field(parsed, "session_id");
+	return typeof session === "string" && session ? { session, account: lower(field(parsed, "account_uuid")) } : undefined;
+}
+
 // What the login's windows call for: the first one used up, which blocks the login
 // until it resets (a handoff would be refused as well), else the first one past its
 // mark in `marks` (percent by window id; a window without a mark above 0 has none).
@@ -259,9 +299,14 @@ export function windowFigures(report: Report, id: string): { percent: number; re
 	return { percent: Math.round(used * 1000) / 10, resets_at: typeof resetsAt === "number" ? Math.round(resetsAt / 1000) : null };
 }
 
+export interface SavedResets {
+	available: number;
+	expires_at: number | null;
+}
+
 // The login's saved resets: how many it has banked, and when the first of them expires,
 // as omp's usage display counts them.
-export function savedResets(report: Report, now = Date.now()): { available: number; expires_at: number | null } | undefined {
+export function savedResets(report: Report, now = Date.now()): SavedResets | undefined {
 	const credits = report.resetCredits;
 	if (typeof credits?.availableCount !== "number") return undefined;
 	let soonest: number | undefined;
@@ -360,15 +405,15 @@ export default function konvoy(pi: ExtensionAPI): void {
 
 	// After a turn that left background jobs, report each change of their list, and an
 	// empty list once it has stayed empty for a while.
-	let timer: ReturnType<typeof setInterval> | undefined;
-	const stopWatching = (): void => {
-		if (timer) clearInterval(timer);
+	let timer: ReturnType<ExtensionContext["setInterval"]> | undefined;
+	const stopWatching = (ctx: ExtensionContext): void => {
+		if (timer) ctx.clearTimer(timer);
 		timer = undefined;
 	};
 	const watchJobs = (ctx: ExtensionContext, reported: string): void => {
-		stopWatching();
+		stopWatching(ctx);
 		let emptySince = 0;
-		timer = setInterval(() => {
+		timer = ctx.setInterval(() => {
 			const now = runningJobs(ctx).join(",");
 			if (now) {
 				emptySince = 0;
@@ -380,11 +425,10 @@ export default function konvoy(pi: ExtensionAPI): void {
 			}
 			emptySince ||= Date.now();
 			if (Date.now() - emptySince >= QUIET_MS) {
-				stopWatching();
+				stopWatching(ctx);
 				write(ctx, "Stop");
 			}
 		}, POLL_MS);
-		timer.unref?.();
 	};
 
 	// ------------------------------------------------------------------ binding
@@ -425,17 +469,27 @@ export default function konvoy(pi: ExtensionAPI): void {
 			const stored = parseOmpLogin(entry.identityKey);
 			if (stored && sameLogin(wanted, stored)) matches.set(entry.identityKey, { login: stored, accountId: lower(entry.credential.accountId) });
 		}
-		if (matches.size !== 1) {
+		// An OmpLogin that names an organization takes the stored login of that
+		// organization. An older login stored with the email alone matches it too, so
+		// those count only when no login matches the organization exactly.
+		const exact = [...matches].filter(([, match]) => match.login.org === wanted.org);
+		const picks = wanted.org && exact.length ? exact : [...matches];
+		const fromClaude = claudeLogin !== undefined; // wanted is the Claude login when set, else OmpLogin
+		if (picks.length !== 1) {
+			// Only an email alone matches several organizations; a Claude login always names its own.
+			const source = fromClaude ? `the Claude login of ${accountName}` : "OmpLogin";
+			const fix = wanted.org ? "" : " Add |org:<id> to OmpLogin (konvoy --omp-logins prints the lines).";
+			const several = `omp has several logins for ${source}.${fix} This pane can reach no Claude login until that is resolved.`;
 			warnOnce(
 				ctx,
 				"missing",
-				matches.size === 0
+				picks.length === 0
 					? `omp has no login for ${accountName}. Log in to it with /login, or this pane cannot reach Claude.`
-					: `the OmpLogin of ${accountName} is an email with several organizations in omp. Add |org:<id> to it (konvoy --omp-logins prints the lines); until then this pane can reach no Claude login.`,
+					: several,
 			);
 			return undefined;
 		}
-		const [[key, match]] = matches;
+		const [[key, match]] = picks;
 		return {
 			key,
 			login: { email: match.login.email, org: match.login.org || wanted.org, accountId: wanted.accountId || match.accountId },
@@ -454,7 +508,10 @@ export default function konvoy(pi: ExtensionAPI): void {
 			warnOnce(ctx, "ignored", `the OmpLogin of ${accountName} differs from its Claude login and is ignored: this pane uses the Claude login.`);
 		}
 		const id = ctx.sessionManager.getSessionId();
-		if (!id || bound.has(id)) return;
+		if (id) bindId(ctx, id);
+	};
+	const bindId = (ctx: ExtensionContext, id: string): void => {
+		if (bound.has(id)) return;
 		let found: { key: string; login: Login } | undefined;
 		try {
 			found = resolve(ctx);
@@ -471,6 +528,21 @@ export default function konvoy(pi: ExtensionAPI): void {
 			pi.logger.warn("Konvoy: binding the session to its login failed", { error: String(error) });
 		}
 	};
+	// omp sends some requests under a provider session id of their own, which no event
+	// names beforehand: its advisor and other side agents of a session. Unbound, omp
+	// ranks every stored login for them. The request names that id in its metadata, so
+	// it is bound at its first request, which the extension cannot hold back; omp picks
+	// the login for each request anew, so the ones after it stay on the pane's login.
+	const bindRequest = (ctx: ExtensionContext, payload: unknown): void => {
+		if (!fromKonvoy) return;
+		const request = requestIdentity(payload);
+		if (!request || request.session === ctx.sessionManager.getSessionId()) return;
+		const known = bound.has(request.session);
+		bindId(ctx, request.session);
+		if (!known && login?.accountId && request.account && request.account !== login.accountId) {
+			pi.logger.warn("Konvoy: a side request went out on another login before its session was bound", { session: request.session });
+		}
+	};
 
 	// ------------------------------------------------------------------ usage
 
@@ -479,7 +551,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 	const reportFile = path.join(reportDir, `${pane}.json`);
 	// The session to ask; the latest of the pane's own.
 	let usageCtx: ExtensionContext | undefined;
-	let usageTimer: ReturnType<typeof setInterval> | undefined;
+	let usageTimer: ReturnType<ExtensionContext["setInterval"]> | undefined;
 
 	// Written only when the numbers changed, and only while the pane is open: Konvoy
 	// removes the event file and the report when it closes the pane, so a report that
@@ -502,8 +574,36 @@ export default function konvoy(pi: ExtensionAPI): void {
 			seven_day: windowFigures(report, "anthropic:7d"),
 			resets: savedResets(report),
 		};
-		if (doc.five_hour || doc.seven_day) writeReport(JSON.stringify(doc));
-		return withKnownResets(reportWindows(report));
+		lastResets = doc.resets;
+		// Numbers from a later answer's headers stay until omp's report is newer.
+		if ((doc.five_hour || doc.seven_day) && !(headerReportAt > (doc.as_of ?? 0))) writeReport(JSON.stringify(doc));
+		return fromReport(reportWindows(report));
+	};
+	// The pane's report from the rate-limit headers of an answer, so the usage bar shows
+	// the numbers the handoff goes by, not omp's report of up to 5 minutes ago. Written
+	// when the numbers change, else once a minute at most.
+	let lastResets: SavedResets | undefined;
+	let headerReportAt = 0;
+	let headerFigures = "";
+	const reportHeaders = (windows: readonly LimitWindow[]): void => {
+		if (!accountKey || !paneOpen()) return;
+		const figures = (id: string): { percent: number; resets_at: number | null } | null => {
+			const window = windows.find(entry => entry.id === id);
+			return window ? { percent: Math.round(window.percent * 10) / 10, resets_at: window.resetsAt === undefined ? null : Math.round(window.resetsAt / 1000) } : null;
+		};
+		const five_hour = figures("anthropic:5h");
+		const seven_day = figures("anthropic:7d");
+		if (!five_hour && !seven_day) return;
+		const now = Date.now() / 1000;
+		const text = JSON.stringify([five_hour, seven_day]);
+		if (text === headerFigures && now - headerReportAt < 60) return;
+		headerFigures = text;
+		headerReportAt = now;
+		try {
+			writeReport(JSON.stringify({ account: accountKey, as_of: Math.round(now * 10) / 10, five_hour, seven_day, resets: lastResets }));
+		} catch (error) {
+			pi.logger.warn("Konvoy: the usage report failed", { error: String(error) });
+		}
 	};
 	const writeReport = (text: string): void => {
 		try {
@@ -518,12 +618,15 @@ export default function konvoy(pi: ExtensionAPI): void {
 	const reportUsageLater = (ctx: ExtensionContext): void => {
 		usageCtx = ctx;
 		if (usageTimer) return;
-		usageTimer = setInterval(() => {
+		usageTimer = ctx.setInterval(() => {
 			// The report also shows a window that other panes or omp processes on this
 			// login took past the mark while this one made no request.
-			if (usageCtx) void reportUsage(usageCtx).then(pastMark, () => {});
+			if (usageCtx) {
+				void reportUsage(usageCtx)
+					.then(pastMark)
+					.catch(error => pi.logger.warn("Konvoy: the usage report failed", { error: String(error) }));
+			}
 		}, USAGE_EVERY_MS);
-		usageTimer.unref?.();
 	};
 
 	// ------------------------------------------------------------------ busy title
@@ -540,8 +643,10 @@ export default function konvoy(pi: ExtensionAPI): void {
 		if (--busyHolds === 0) ctx.ui.setTitle(""); // gives the title back to omp
 	};
 	// A /compact or /handoff typed by hand. omp tells extensions only of its success,
-	// so a failed one holds until the next input or run. Typed during a run, omp queues
-	// it until the run yields: the hold starts then, so the run's dialogs still show.
+	// so a failed one holds until the next input or run. Typed during a run, a plain
+	// /compact waits in omp's queue until the run yields: the hold starts then, so the
+	// run's dialogs still show. A /handoff runs at once in the background, so it is
+	// not queued.
 	let manualCompactHeld = false;
 	let manualCompactQueued = false;
 	const releaseManualCompact = (ctx: ExtensionContext): void => {
@@ -603,7 +708,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 			return []; // too slow or failed: the next turn checks again
 		}
 		const report = loginReport(reports as Report[] | null, current);
-		return report ? withKnownResets(reportWindows(report)) : [];
+		return report ? fromReport(reportWindows(report)) : [];
 	};
 
 	// `trigger`: the window past the mark that set off the session's check (track).
@@ -708,8 +813,10 @@ export default function konvoy(pi: ExtensionAPI): void {
 		bind(ctx);
 		track(ctx);
 		if (!ownSession(ctx)) return;
-		stopWatching();
+		stopWatching(ctx);
 		reportUsageLater(ctx);
+		// The login's resets from its own report, before an answer's headers are trusted.
+		void reportUsage(ctx).catch(error => pi.logger.warn("Konvoy: the usage report failed", { error: String(error) }));
 		write(ctx, "SessionStart");
 		// The pane's word of a window past the mark, once per window, whether or not a
 		// chat is long enough for a handoff, and once more when the window is used up.
@@ -730,16 +837,20 @@ export default function konvoy(pi: ExtensionAPI): void {
 	pi.on("before_agent_start", (_event, ctx) => {
 		bind(ctx);
 	});
-	pi.on("before_provider_request", (_event, ctx) => {
+	pi.on("before_provider_request", (event, ctx) => {
 		bind(ctx);
+		bindRequest(ctx, event.payload);
 	});
 	// The login's windows as of each Claude answer, fresher than omp's usage report, in
-	// any session of the omp process.
+	// any session of the omp process. omp hands extensions the answers of side requests
+	// too; one served by another login (see bindRequest) shows other resets and is left out.
 	pi.on("after_provider_response", (event, ctx) => {
 		if (!login || ctx.model?.provider !== PROVIDER) return;
-		const windows = withKnownResets(headerWindows(event.headers));
-		if (windows.length === 0) return;
+		const parsed = headerWindows(event.headers);
+		if (parsed.length === 0 || !loginResets(parsed)) return;
+		const windows = withKnownResets(parsed);
 		latestHeaders = { at: Date.now(), login, windows };
+		reportHeaders(windows);
 		pastMark(windows);
 	});
 
@@ -751,7 +862,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 		for (const release of runEndsHold) release();
 		runEndsHold.clear();
 		runs++;
-		stopWatching();
+		stopWatching(ctx);
 		write(ctx, "UserPromptSubmit");
 	});
 
@@ -769,9 +880,11 @@ export default function konvoy(pi: ExtensionAPI): void {
 	pi.on("input", (event, ctx) => {
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
-		if (!/^\/(compact|handoff)(\s|$)/.test(event.text.trim())) return;
+		const typed = /^\/(compact|handoff)(?=\s|$)\s*(\S*)/.exec(event.text.trim());
+		if (!typed) return;
 		if (ctx.isIdle()) holdManualCompact(ctx);
-		else manualCompactQueued = true;
+		// A /compact with a handoff mode runs at once in the background; only a plain one queues.
+		else if (typed[1] === "compact" && typed[2].toLowerCase() !== "handoff") manualCompactQueued = true;
 	});
 	pi.on("session_compact", (_event, ctx) => {
 		if (ownSession(ctx)) releaseManualCompact(ctx);
@@ -813,7 +926,13 @@ export default function konvoy(pi: ExtensionAPI): void {
 		// only after a handoff, which omp runs as a compaction of its own, also one the
 		// last turn started.
 		void (async () => {
-			if (!event.awaitingAsyncWork) await handOffIfDue(ctx, true);
+			if (!event.awaitingAsyncWork) {
+				try {
+					await handOffIfDue(ctx, true);
+				} catch (error) {
+					pi.logger.warn("Konvoy: the handoff check failed", { error: String(error) });
+				}
+			}
 			if (run !== runs) return; // a new run started meanwhile
 			const jobs = runningJobs(ctx).join(",");
 			write(ctx, "Stop", "", jobs);
@@ -822,15 +941,15 @@ export default function konvoy(pi: ExtensionAPI): void {
 			await reportUsage(ctx)
 				.then(pastMark)
 				.catch(error => pi.logger.warn("Konvoy: the usage report failed", { error: String(error) }));
-		})();
+		})().catch(error => pi.logger.warn("Konvoy: the end of the run failed", { error: String(error) }));
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
 		checks.delete(ctx.sessionManager.getSessionId() ?? "");
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
-		stopWatching();
-		if (usageTimer) clearInterval(usageTimer);
+		stopWatching(ctx);
+		if (usageTimer) ctx.clearTimer(usageTimer);
 		usageTimer = undefined;
 		write(ctx, "SessionEnd");
 	});

@@ -86,9 +86,11 @@ private:
     void updateOk();
     void fillChats();
     // The drop-down holds the harnesses the chosen account offers, a refused one greyed
-    // with the reason below. Filled again when the account changes and when omp's
-    // logins are read; a choice made by hand stays.
+    // with the reason below. Filled again when the account changes, when omp's logins
+    // are read and when the shell tells where omp is; a choice made by hand stays.
     void fillHarnesses();
+    // Reads omp's logins for every OmpDir not read yet, once Konvoy knows where omp is.
+    void checkLogins();
     const Account *chosenAccount() const; // null before one is chosen, and for a program
 
     Config *m_config;
@@ -98,7 +100,7 @@ private:
     bool m_harnessTouched = false;     // the user picked a harness by hand
     Harness m_chosen = Harness::Claude; // the one picked by hand
     QHash<int, HarnessCheck> m_checks;  // of the harnesses in the drop-down
-    QSet<QString> m_checked;            // omp agent dirs whose logins were read since the dialog opened
+    QSet<QString> m_checked;            // omp agent dirs whose logins were read since the dialog opened or the shell answered
     FolderList *m_folders;
     QLineEdit *m_path;
     QComboBox *m_chats;

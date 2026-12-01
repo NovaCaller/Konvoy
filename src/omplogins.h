@@ -42,6 +42,10 @@ std::optional<Login> named(const Account &account);
 // A set OmpLogin that differs from the Claude login, which wins. The usage block shows
 // it; every other login problem shows in the new pane dialog only.
 bool ompLoginIgnored(const Account &account);
+// The logins in omp's list that a named login matches. A login with an organization
+// takes the ones of exactly that organization where omp keeps any, over one omp keeps
+// with its email alone. Konvoy's omp extension takes the same rule.
+QList<Login> matching(const Login &wanted, const QList<Login> &logins);
 }
 
 namespace Omp
@@ -51,17 +55,27 @@ namespace Omp
 // prefetch() asks the shell in the background. Until its first answer, a call that
 // needs it waits for it, up to five seconds; later lookups never wait.
 void prefetch(const QString &shell);
+// Whether the PATH and omp are known, so executable() and installed() answer at once.
+// False while the shell is asked for the first time.
+bool known();
 // omp's absolute path, empty when neither Konvoy's PATH nor the shell's finds it.
 QString executable();
 bool installed();
-// omp may have been installed since it was not found. Looks again in the PATH found
-// before; with askShell also asks the shell for its PATH anew, in the background, as
-// installing bun changes it and a slow shell may not have answered the first time.
-// The PATH and omp found before stay until the shell answers. True while the shell is
-// asked: Notifier's shellAnswered() follows.
+// omp may have been installed since it was not found, or removed or moved (an update)
+// since it was. Looks again in the PATH found before; with askShell also asks the
+// shell for its PATH anew, in the background, as installing bun changes it and a slow
+// shell may not have answered the first time. The PATH and omp found before stay
+// until the shell answers. True while the shell is asked: Notifier's shellAnswered()
+// follows.
 bool lookAgain(bool askShell = false);
-// Konvoy's environment with the shell's PATH, for running omp: omp is a bun script and
-// needs to find bun too.
+// A variable that tells omp where its store is (XDG_DATA_HOME, PI_CONFIG_DIR) as the
+// shell sets it, the panes' omp reading it there; Konvoy's own value while the shell
+// has not told it (not answered yet, or not asked: omp is in Konvoy's own PATH).
+// Never waits. Empty when unset.
+QString variable(const QString &name);
+// Konvoy's environment with the shell's PATH and variable()s, for running omp: omp is
+// a bun script and needs to find bun too, and reads its logins where the panes' omp
+// does.
 QProcessEnvironment environment();
 
 class Notifier : public QObject
@@ -71,7 +85,8 @@ public:
     static Notifier *instance();
 
 Q_SIGNALS:
-    // The shell has told its PATH, or has failed to: executable() is up to date.
+    // The shell has told its PATH and variables, or has failed to: executable() is up
+    // to date.
     void shellAnswered();
 
 private:
@@ -88,8 +103,9 @@ struct OmpLogins {
 };
 
 // Runs `omp usage accounts --json` for an omp agent dir (OmpDir). omp answers from its
-// own store and sends no request; it takes about half a second. One check per agent
-// dir runs at a time, and every caller of that dir shares it.
+// own store, which it reads anew; with an auth broker set up, it first fetches the
+// broker's list of logins. It takes about half a second. One check per agent dir runs
+// at a time, and every caller of that dir shares it.
 class OmpLoginCheck : public QObject
 {
     Q_OBJECT
@@ -120,7 +136,7 @@ private:
 struct HarnessCheck {
     enum class State {
         Works,
-        Pending, // omp's logins are not read yet
+        Pending, // where omp is, or omp's logins, are not known yet
         Refused,
     };
     State state = State::Works;
@@ -133,14 +149,17 @@ struct HarnessCheck {
 namespace Harnesses
 {
 // Claude Code unless the account runs omp only. omp when it is installed, and on an
-// omp-only account always, where the dialog shows why it cannot start.
+// omp-only account always, where the dialog shows why it cannot start. While Konvoy
+// does not know yet whether omp is installed (Omp::known), omp counts as offered.
 bool offered(const Account &account, Harness harness);
 QList<Harness> offered(const Account &account);
 // The account's Harness, [General] Harness, then the other one.
 QList<Harness> order(const Config &config, const Account &account);
 // Claude Code works whenever it is offered: it logs in by itself. omp works when the
 // account's login can be named and omp keeps it. ompLogins: the check's result for
-// the account's OmpDir, null while there is none (omp then is pending).
+// the account's OmpDir, null while there is none (omp then is pending). omp is
+// pending too while Konvoy does not know where it is: offered() and check() never
+// wait for the shell; a caller that must know calls Omp::installed() first.
 HarnessCheck check(const Account &account, Harness harness, const OmpLogins *ompLogins);
 // The first harness in order() that works, a pending one counting as working; the
 // first offered one when none does.

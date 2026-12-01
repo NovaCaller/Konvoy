@@ -168,7 +168,9 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
     auto *layout = new QVBoxLayout(this);
     layout->setSpacing(8);
     // omp installed since Konvoy started shows up here; asking the shell anew is left to
-    // a pane's Restart, so the dialog never waits for one.
+    // a pane's Restart. The dialog never waits for the shell: until it has said where
+    // omp is (Omp::known), omp shows as pending, and the dialog fills in when the shell
+    // answers, also when a pane's Restart asked it anew meanwhile.
     Omp::lookAgain();
 
     layout->addWidget(sectionLabel(QStringLiteral("Account"), this));
@@ -280,18 +282,23 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
             fillHarnesses();
         }
     });
-    // omp's logins are read again each time the dialog opens, in the background: about
-    // half a second, from omp's own store.
+    // omp's logins are read again each time the dialog opens, in the background: omp
+    // reads its own store anew, or first fetches the list from an auth broker where one
+    // is set up; about half a second.
     auto *check = OmpLoginCheck::instance();
     connect(check, &OmpLoginCheck::finished, this, [this](const QString &ompDir) {
         m_checked.insert(ompDir);
         fillHarnesses();
     });
-    for (const Account &account : config->accounts()) {
-        if (Harnesses::offered(account, Harness::Omp) && !m_checked.contains(account.ompDir) && check->request(account.ompDir, 0)) {
-            m_checked.insert(account.ompDir); // answered at once: omp is not installed
-        }
-    }
+    // omp may be found now, or no more, and its chats may be elsewhere (Omp::variable):
+    // the logins are read anew for the omp the shell's PATH has.
+    connect(Omp::Notifier::instance(), &Omp::Notifier::shellAnswered, this, [this] {
+        m_checked.clear();
+        checkLogins();
+        fillHarnesses();
+        m_chatsTimer->start();
+    });
+    checkLogins();
 
     m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     m_buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Open"));
@@ -340,7 +347,7 @@ void NewPaneDialog::fillHarnesses()
     const Account *account = chosenAccount();
     // Before an account is chosen, every harness that may come up.
     QList<Harness> list = account ? Harnesses::offered(*account) : QList<Harness>{Harness::Claude};
-    if (!account && Omp::installed()) {
+    if (!account && (!Omp::known() || Omp::installed())) {
         list.append(Harness::Omp);
     }
     // An older result counts as not in yet: logins may have changed since.
@@ -399,6 +406,20 @@ void NewPaneDialog::fillHarnesses()
         m_chatsTimer->start();
     }
     updateOk();
+}
+
+void NewPaneDialog::checkLogins()
+{
+    // Not before the shell has said where omp is: asking omp would wait for it.
+    if (!Omp::known()) {
+        return;
+    }
+    OmpLoginCheck *check = OmpLoginCheck::instance();
+    for (const Account &account : m_config->accounts()) {
+        if (Harnesses::offered(account, Harness::Omp) && !m_checked.contains(account.ompDir) && check->request(account.ompDir, 0)) {
+            m_checked.insert(account.ompDir); // answered at once: omp is not installed
+        }
+    }
 }
 
 QString NewPaneDialog::sessionId() const

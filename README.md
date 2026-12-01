@@ -83,10 +83,20 @@ cp konvoyrc.example ~/.config/konvoyrc
 ```
 
 Then list your accounts in `~/.config/konvoyrc`. The example explains every
-line, and one account is enough. Last, for Claude Code, Konvoy adds its hooks
-to the Claude Code settings of every account in your config. They tell Konvoy
-what each session is doing. It shows them before it writes, and your other
-hooks stay as they are.
+line, and one account is enough. If you use omp only, change the copied
+example first: as it is, its account runs `claude`, and Claude Code is offered
+for every account that is not omp-only, so its panes fail with
+`claude: command not found`. An account is omp-only when it has an `OmpLogin`
+and neither `ConfigDir` nor `Command`: drop those two lines and add the
+`OmpLogin` line from `konvoy --omp-logins`. Log in to omp once beforehand: run
+`omp` outside Konvoy and type `/login`; when the account sets `OmpDir`, run it
+as `PI_CODING_AGENT_DIR=<OmpDir> omp`.
+
+If you use Claude Code, last, Konvoy adds its hooks to the Claude Code settings
+of every account in your config. They tell Konvoy what each session is doing.
+It shows them before it writes, and your other hooks stay as they are. An
+omp-only setup has no Claude Code account to add them to, so it can skip this
+step.
 
 ```sh
 konvoy --install-hooks
@@ -99,15 +109,6 @@ omp needs no hooks: Konvoy hands omp its own extension when it starts it. An
 omp session runs on its account's login only, the account's Claude Code login
 or else its `OmpLogin`, so log in to each account once in omp with `/login`.
 `konvoy --omp-logins` prints a ready `OmpLogin` line for each login omp has.
-
-If you use omp only, change the copied example first: as it is, its account
-runs `claude`, and Claude Code is offered for every account that is not
-omp-only, so its panes fail with `claude: command not found`. An account is
-omp-only when it has an `OmpLogin` and neither `ConfigDir` nor `Command`: drop
-those two lines and add the `OmpLogin` line from `konvoy --omp-logins`. Or keep
-them and set `Harness=omp` for the account. Before that, log in once by running
-`omp` outside Konvoy and typing `/login`; when the account sets `OmpDir`, run
-it as `PI_CODING_AGENT_DIR=<OmpDir> omp`.
 
 The usage helper and the window send no requests of their own. The omp
 extension does: it starts the handoff compactions, which are model requests on

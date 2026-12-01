@@ -7,7 +7,7 @@
 #              (a binary, a wrapper script or a shell function)
 #   ConfigDir  the account's CLAUDE_CONFIG_DIR, ~/.claude for the default one
 #   OmpCommand optional, what the pane's shell runs to start omp, omp by default.
-#              omp itself must still be on Konvoy's PATH or the login shell's:
+#              omp itself must still be on Konvoy's PATH or the interactive shell's:
 #              finding omp and checking its logins run omp, not OmpCommand.
 #   OmpDir     optional, omp's agent folder, whose sessions folder holds omp's
 #              chats, ~/.omp/agent by default. Konvoy runs omp with

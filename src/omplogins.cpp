@@ -16,7 +16,9 @@
 namespace
 {
 const QString provider = QStringLiteral("anthropic");
-const QString pathMarker = QStringLiteral("@@konvoy-path@@");
+// The variables omp's DirResolver takes its store's place from, asked of the shell
+// with its PATH.
+const QStringList shellVariables{QStringLiteral("XDG_DATA_HOME"), QStringLiteral("PI_CONFIG_DIR")};
 constexpr int shellTimeoutMs = 5000;
 constexpr int checkTimeoutMs = 15000;
 
@@ -98,6 +100,7 @@ struct ShellPath {
     bool known = false;
     QStringList path;
     QString omp;
+    QHash<QString, QString> variables; // of shellVariables, once the shell told them
 };
 
 ShellPath &shellPath()
@@ -111,6 +114,23 @@ QStringList ownPath()
     return qEnvironmentVariable("PATH").split(QLatin1Char(':'), Qt::SkipEmptyParts);
 }
 
+// In the shell's answer each value follows its marker, on a line of its own.
+QString marker(const QString &name)
+{
+    return QStringLiteral("@@konvoy-%1@@").arg(name);
+}
+
+// Lines from the shell's start files may come first; the last marked line counts.
+std::optional<QString> markedValue(const QString &out, const QString &name)
+{
+    const QString mark = marker(name);
+    const qsizetype at = out.lastIndexOf(mark);
+    if (at < 0) {
+        return std::nullopt;
+    }
+    return out.mid(at + mark.size()).section(QLatin1Char('\n'), 0, 0);
+}
+
 // The shell has answered, or ended or was given up without an answer: the PATH and omp
 // are known.
 void takeShell(QProcess *process)
@@ -122,10 +142,7 @@ void takeShell(QProcess *process)
     s.process = nullptr;
     const QString out = QString::fromLocal8Bit(process->readAllStandardOutput());
     process->deleteLater();
-    // Lines from the shell's start files may come first; the marked one is the PATH.
-    const qsizetype at = out.lastIndexOf(pathMarker);
-    const QStringList path =
-        at < 0 ? QStringList() : out.mid(at + pathMarker.size()).section(QLatin1Char('\n'), 0, 0).split(QLatin1Char(':'), Qt::SkipEmptyParts);
+    const QStringList path = markedValue(out, QStringLiteral("PATH")).value_or(QString()).split(QLatin1Char(':'), Qt::SkipEmptyParts);
     if (!path.isEmpty()) {
         s.path = path;
     } else if (s.known) {
@@ -133,6 +150,11 @@ void takeShell(QProcess *process)
     } else {
         qWarning("konvoy: could not read the PATH of %s; looking for omp in Konvoy's own PATH only", qPrintable(s.shell));
         s.path = ownPath();
+    }
+    for (const QString &name : shellVariables) {
+        if (const std::optional<QString> value = markedValue(out, name)) {
+            s.variables.insert(name, *value);
+        }
     }
     s.omp = QStandardPaths::findExecutable(QStringLiteral("omp"), s.path);
     s.known = true;
@@ -151,8 +173,13 @@ void startShell()
     auto *process = new QProcess(QCoreApplication::instance());
     s.process = process;
     process->setProgram(s.shell);
-    // As the panes start it: interactive, so it reads the files that set PATH.
-    process->setArguments({QStringLiteral("-i"), QStringLiteral("-c"), QStringLiteral("printf '\\n%1%s\\n' \"$PATH\"").arg(pathMarker)});
+    // As the panes start it: interactive, so it reads the files that set PATH. omp sees
+    // only the variables the shell exports, which printenv prints (nothing when unset).
+    QString command = QStringLiteral("printf '\\n%1%s\\n' \"$PATH\"").arg(marker(QStringLiteral("PATH")));
+    for (const QString &name : shellVariables) {
+        command += QStringLiteral("; printf '%1'; printenv %2; printf '\\n'").arg(marker(name), name);
+    }
+    process->setArguments({QStringLiteral("-i"), QStringLiteral("-c"), command});
     process->setStandardInputFile(QProcess::nullDevice());
     process->setStandardErrorFile(QProcess::nullDevice());
     // In a session of its own: an interactive shell takes over the terminal Konvoy was
@@ -266,6 +293,21 @@ bool ompLoginIgnored(const Account &account)
     const std::optional<Login> set = parse(account.ompLogin);
     return !set || !set->matches(*login);
 }
+
+QList<Login> matching(const Login &wanted, const QList<Login> &logins)
+{
+    QList<Login> found;
+    QList<Login> exact; // of wanted's organization
+    for (const Login &login : logins) {
+        if (wanted.matches(login)) {
+            found.append(login);
+            if (!wanted.org.isEmpty() && login.org == wanted.org) {
+                exact.append(login);
+            }
+        }
+    }
+    return exact.isEmpty() ? found : exact;
+}
 }
 
 // ---------------------------------------------------------------- Omp
@@ -307,14 +349,25 @@ bool installed()
     return !executable().isEmpty();
 }
 
+bool known()
+{
+    return shellPath().known;
+}
+
 bool lookAgain(bool askShell)
 {
     ShellPath &s = shellPath();
     if (s.process) {
         return true; // the shell is being asked
     }
-    if (!s.known || !s.omp.isEmpty()) {
-        return false; // not looked for yet, or found
+    if (!s.known) {
+        return false; // not looked for yet
+    }
+    if (!s.omp.isEmpty()) {
+        if (QFileInfo(s.omp).isExecutable()) {
+            return false; // found
+        }
+        s.omp.clear(); // gone since it was found: looked for as if never found
     }
     const QString own = QStandardPaths::findExecutable(QStringLiteral("omp"));
     if (!own.isEmpty()) {
@@ -330,10 +383,25 @@ bool lookAgain(bool askShell)
     return false;
 }
 
+QString variable(const QString &name)
+{
+    const ShellPath &s = shellPath();
+    const auto it = s.variables.constFind(name);
+    return it != s.variables.constEnd() ? it.value() : qEnvironmentVariable(name.toLocal8Bit().constData());
+}
+
 QProcessEnvironment environment()
 {
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert(QStringLiteral("PATH"), resolved().path.join(QLatin1Char(':')));
+    const ShellPath &s = resolved();
+    env.insert(QStringLiteral("PATH"), s.path.join(QLatin1Char(':')));
+    for (auto it = s.variables.cbegin(); it != s.variables.cend(); ++it) {
+        if (it.value().isEmpty()) {
+            env.remove(it.key());
+        } else {
+            env.insert(it.key(), it.value());
+        }
+    }
     return env;
 }
 }
@@ -467,7 +535,7 @@ bool offered(const Account &account, Harness harness)
     if (harness == Harness::Claude) {
         return !account.ompOnly();
     }
-    return account.ompOnly() || Omp::installed();
+    return account.ompOnly() || !Omp::known() || Omp::installed();
 }
 
 QList<Harness> offered(const Account &account)
@@ -512,6 +580,11 @@ HarnessCheck check(const Account &account, Harness harness, const OmpLogins *omp
     if (harness == Harness::Claude) {
         return account.ompOnly() ? refuse(QStringLiteral("%1 runs omp only: it has an OmpLogin but no ConfigDir or Command.").arg(account.name)) : out;
     }
+    if (!Omp::known()) {
+        out.state = HarnessCheck::State::Pending;
+        out.reason = QStringLiteral("Looking for omp…");
+        return out;
+    }
     if (!Omp::installed()) {
         return refuse(QStringLiteral("omp not found."),
                       QStringLiteral("Konvoy looks for omp in the PATH of your shell, %1, as the panes run it.").arg(Config::collapseHome(shellPath().shell)));
@@ -538,12 +611,7 @@ HarnessCheck check(const Account &account, Harness harness, const OmpLogins *omp
     if (!ompLogins->ok) {
         return refuse(QStringLiteral("omp's logins could not be read."), QStringLiteral("%1 (%2)").arg(ompLogins->error, where));
     }
-    QList<Login> found;
-    for (const Login &login : ompLogins->logins) {
-        if (wanted->matches(login)) {
-            found.append(login);
-        }
-    }
+    const QList<Login> found = Logins::matching(*wanted, ompLogins->logins);
     const QString source = claude ? QStringLiteral("the Claude login of %1").arg(account.name) : QStringLiteral("OmpLogin");
     if (found.isEmpty()) {
         return refuse(QStringLiteral("omp has no login for %1. Log in to it with /login in omp.").arg(source),
@@ -551,10 +619,13 @@ HarnessCheck check(const Account &account, Harness harness, const OmpLogins *omp
     }
     if (found.size() > 1) {
         QStringList orgs;
-        for (const Login &login : std::as_const(found)) {
+        for (const Login &login : found) {
             orgs.append(QStringLiteral("%1: %2").arg(login.orgName.isEmpty() ? QStringLiteral("(no name)") : login.orgName, login.ompLoginText()));
         }
-        return refuse(QStringLiteral("OmpLogin's email has several organizations in omp. Add |org:<id> to OmpLogin."),
+        // Only an email alone matches several organizations; a Claude login always
+        // names its own.
+        const QString fix = wanted->org.isEmpty() ? QStringLiteral(" Add |org:<id> to OmpLogin.") : QString();
+        return refuse(QStringLiteral("omp has several logins for %1.%2").arg(source, fix),
                       QStringLiteral("In %1:\n%2\nkonvoy --omp-logins prints the lines.").arg(where, orgs.join(QLatin1Char('\n'))));
     }
     out.detail = QStringLiteral("Bound to %1%2").arg(found.first().key(), found.first().orgName.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(found.first().orgName));

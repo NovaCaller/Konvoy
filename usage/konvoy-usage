@@ -194,6 +194,7 @@ def read_reports(folder, accounts):
         files = list(Path(folder).glob("*.json"))
     except OSError:
         return
+    seen = set()
     for path in files:
         try:
             mtime = path.stat().st_mtime
@@ -208,6 +209,17 @@ def read_reports(folder, accounts):
         for acc in accounts:
             if (acc.key == key) if key else (acc.dir is not None and same_dir(report.get("config_dir"), acc.dir)):
                 acc.take_report(report, mtime)
+                if key:
+                    seen.add(acc.key)
+
+    # Saved resets stay until omp reports again, unless they have expired or the account
+    # now runs Claude Code only (its live report is a status line).
+    now = time.time()
+    for acc in accounts:
+        expires = acc.resets.get("expires_at") if acc.resets else None
+        expired = isinstance(expires, (int, float)) and expires <= now
+        if expired or (acc.live and acc.key not in seen):
+            acc.resets, acc.resets_at = None, 0
 
 
 def run_extra(command, accounts):

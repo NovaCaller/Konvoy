@@ -1,4 +1,5 @@
 #include "chats.h"
+#include "omplogins.h"
 
 #include <QDir>
 #include <QFile>
@@ -224,13 +225,14 @@ static QString ompSessionsRoot(const QString &ompDir)
 {
     // As omp's DirResolver: the default agent folder (~/<PI_CONFIG_DIR or .omp>/agent)
     // keeps its sessions in $XDG_DATA_HOME/omp once that folder exists (omp config
-    // init-xdg); any other agent folder keeps them in its own sessions/.
-    QString configDir = qEnvironmentVariable("PI_CONFIG_DIR");
+    // init-xdg); any other agent folder keeps them in its own sessions/. The variables
+    // are the shell's, which the panes' omp runs in.
+    QString configDir = Omp::variable(QStringLiteral("PI_CONFIG_DIR"));
     if (configDir.isEmpty()) {
         configDir = QStringLiteral(".omp");
     }
     const QString defaultAgent = QDir::cleanPath(QDir::homePath() + QLatin1Char('/') + configDir + QStringLiteral("/agent"));
-    const QString xdgData = qEnvironmentVariable("XDG_DATA_HOME");
+    const QString xdgData = Omp::variable(QStringLiteral("XDG_DATA_HOME"));
     if (QDir::cleanPath(ompDir) == defaultAgent && !xdgData.isEmpty() && QFileInfo::exists(xdgData + QStringLiteral("/omp"))) {
         return QDir::cleanPath(xdgData + QStringLiteral("/omp/sessions"));
     }

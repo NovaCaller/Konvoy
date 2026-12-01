@@ -77,16 +77,20 @@ factory default, listed first.
   its own.
 * **Where omp is.** Konvoy's own PATH often lacks omp's folder (`~/.bun/bin`,
   added in `~/.zshrc`). So when Konvoy does not find `omp` itself, it asks the
-  user's interactive shell for its PATH once at start, in the background, as
-  the panes would run it, and runs omp with that PATH (omp is a bun script and
-  needs to find bun too). Detection and the login check run `omp` itself, not
-  `OmpCommand`, so `omp` must be on Konvoy's PATH or the login shell's;
-  `OmpCommand` only changes what the pane runs.
+  user's interactive shell once at start, in the background, as the panes would
+  run it, for its PATH, `XDG_DATA_HOME` and `PI_CONFIG_DIR`. It runs omp with
+  that PATH (omp is a bun script and needs to find bun too) and with those two
+  variables, which pick omp's store (see the chats row and "Logins"). Until the
+  shell has answered, omp is pending; the shell is given 5 s at most, then Konvoy
+  goes on with its own PATH. Detection and the login check run `omp` itself, not
+  `OmpCommand`, so `omp` must be on Konvoy's PATH or the interactive shell's;
+  `OmpCommand` only changes what the pane runs. Konvoy unsets `OMP_PROFILE` and
+  `PI_PROFILE` at start, since an omp profile would move omp to another store.
 
 | | Claude Code | omp |
 |---|---|---|
 | Command | `Command` | `OmpCommand`, `omp` by default (only what the pane runs; `omp` must still be on the PATH) |
-| Chats | `ConfigDir/projects` | `OmpDir/sessions`, `OmpDir` is `~/.omp/agent` by default; for that default `$XDG_DATA_HOME/omp/sessions` once `omp config init-xdg` made `$XDG_DATA_HOME/omp` |
+| Chats | `ConfigDir/projects` | `OmpDir/sessions`, `OmpDir` is `~/.omp/agent` by default; for the default agent folder (`~/.omp/agent`, or `~/$PI_CONFIG_DIR/agent` when the shell sets `PI_CONFIG_DIR`) `$XDG_DATA_HOME/omp/sessions` once `omp config init-xdg` made `$XDG_DATA_HOME/omp`, both as the shell has them |
 | Process | `claude` | `omp` (omp renames itself from `bun` at start) |
 | Title | `◐`/`◑` while working, `✳` otherwise | `π ⠋ label` while working, `π > label` on your turn, `π ! label` while it waits for you |
 | Events | Konvoy's hooks in the account's `settings.json` | Konvoy's omp extension |
@@ -119,7 +123,8 @@ and the accounts bound to it, for each `OmpDir` the accounts use.
 
 Konvoy refuses omp for an account when no login can be named, when omp does
 not keep it, when an `OmpLogin` email has several organizations in omp and
-names none, when omp is not installed, and for a restored pane whose harness
+names none, when the account's Claude login matches several of omp's logins,
+when omp is not installed (once Konvoy knows where omp is), and for a restored pane whose harness
 the account no longer offers (it became omp-only, or omp was uninstalled). In
 the dialog a refused entry is greyed with the reason below the drop-down, and
 Open stays off when it is the account's only harness. A restored pane, one
@@ -128,15 +133,17 @@ reason and the pane shows exited. Restart checks again, and looks for omp
 again in a fresh run of the shell, so an omp installed since is found; it
 starts omp in a fresh interactive shell too (`exec $SHELL -i -c ...`), which
 reads the PATH its start files set now. Restart's lookup does not make it
-wait. The dialog and `--open` look in the PATH found before; only the first
-lookup at start can make them wait, up to about 5 s, when they need the
-answer before the shell has replied.
+wait. The dialog and `--open` look in the PATH found before. The dialog never
+waits for the shell: until it has answered, an omp choice shows as pending
+("Looking for omp…", Open off) and fills in when it answers. `--open` waits up
+to about 5 s for that answer, and up to 15 s for omp's login check (see "Logins").
 
-The check runs `PI_CODING_AGENT_DIR=<OmpDir> omp usage accounts --json`, which
+The check runs `PI_CODING_AGENT_DIR=<OmpDir> omp usage accounts --json` with the shell's PATH, `XDG_DATA_HOME` and `PI_CONFIG_DIR`, which
 lists omp's logins (`{"accounts": [{"provider", "identityKey", "orgName"}]}`)
-from its own store, with no request, in about half a second. It runs when the
-dialog opens and before an omp pane starts; panes restored together share one
-run per `OmpDir`. A layout without omp panes never runs it.
+from its own store. It revalidates omp's credentials and can reach an auth
+broker if one is configured. It runs when the dialog opens and before an omp
+pane starts; panes restored together share one run per `OmpDir`. A layout
+without omp panes never runs it.
 
 The only login problem outside the dialog: a set `OmpLogin` that differs from
 the account's Claude login, which wins. The usage block shows "OmpLogin
@@ -221,12 +228,12 @@ Should none or several match after all, or the lookup fail, it restricts the
 session to no Claude login, says so once, and looks again at the session's
 next run or request, so a `/login` in the pane takes effect at once.
 
-After each turn and every 5 minutes it writes the bound login's 5 hour and 7
+After each run and every 5 minutes it writes the bound login's 5 hour and 7
 day windows and saved resets as the pane's usage report (see "Usage block"),
 only when they changed, with `as_of`, when omp fetched them. It reads them
 through omp's usage cache, which keeps each login's report for 5 minutes for
-all omp processes, and never asks for fresh ones, so omp fetches no more often
-than its status line already makes it. The usage helper ranks the report by
+all omp processes. When that cache is stale, the read can make omp fetch fresh
+numbers. The usage helper ranks the report by
 `as_of`, so numbers omp fetched minutes ago do not replace newer ones from a
 Claude pane of the same account; the saved resets come from the newest omp
 report and go when it has none. Once Konvoy has closed the pane (its event file
@@ -247,8 +254,9 @@ after `!` means the dialog closed, answered or declined, so the keys that end
 a Claude dialog do not count in an omp pane. omp leaves the label out before
 the session has a title or folder; the pane keeps the title it had. With omp's
 `tui.titleState` setting off, the title is `π: label` with no state: the pane
-takes the label, and its state comes from the extension's events alone, so a
-turn ended with Esc shows as working until the next event. A restart
+takes the label, and its state comes from the extension's events alone. A turn
+ended with Esc still ends with `agent_end`, so it counts as ended like any other.
+A restart
 and a restore run `OmpCommand --extension <path> --resume <session id>`, with
 `--allow-home` in the home folder, which omp would otherwise swap for a temp
 folder.
@@ -399,7 +407,8 @@ Copy, paste and search come from the embedded Konsole terminal.
 * **Harness**: a drop-down at the bottom with the harnesses the chosen account
   offers, the first that works selected (see "Harnesses"). An account with one
   harness shows that single entry, greyed out. omp's logins are read in the
-  background when the dialog opens; until they are in, an omp choice says
+  background when the dialog opens; until omp's place is known, an omp choice
+  says "Looking for omp…" and Open stays off; until its logins are in, it says
   "Checking omp's logins…" and Open waits. The result only changes a
   drop-down the user has not touched: a choice made by hand stays while
   that harness can start (a refused one falls back to the preferred
@@ -474,9 +483,9 @@ cannot take away that pane's done.
      which has no `agent_id`. Their API errors do not end the chat's turn.
    - `SessionStart` after a compact: the session goes on in the same process,
      with its background tasks.
-   - Every event from a claude that runs inside another one in the pane, such
-     as a `claude -p` that a chat starts. It inherits the pane's environment
-     but is not the pane's chat.
+   - Every event from a claude that runs inside another agent in the pane, a
+     claude or an omp, such as a `claude -p` that a chat starts. It inherits the
+     pane's environment but is not the pane's chat.
 3. **The processes.** Every 2 seconds a pane checks whether its claude process
    is still the same. A new one means an account switch, none means exited.
    When a background task ends, Claude starts a turn by itself (it fires

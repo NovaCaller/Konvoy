@@ -264,7 +264,8 @@ Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, con
     }
     if (!harness && !account->program) {
         // --open: the first harness that works for the account, as the dialog picks it.
-        // omp's logins are read for it, which takes about half a second.
+        // omp's logins are read for it, which takes about half a second. A pending omp
+        // is waited for, also when its place is not known yet: wait() looks for omp first.
         Omp::lookAgain();
         for (const Harness h : Harnesses::order(*m_config, *account)) {
             HarnessCheck check = Harnesses::check(*account, h, nullptr);

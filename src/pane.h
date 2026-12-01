@@ -189,7 +189,7 @@ private:
     qint64 m_eventOffset = 0;
     QByteArray m_eventBuffer;
     PaneState m_hookState = PaneState::Starting;
-    bool m_titleSeen = false;    // Claude titles with a status symbol arrived
+    bool m_titleSeen = false;    // titles with a status symbol arrived (omp: and no plain one since)
     bool m_animating = false;    // the symbol spins: Claude is working
     qint64 m_workingSince = 0;   // when it last started spinning
     qint64 m_promptAt = 0;       // last UserPromptSubmit
