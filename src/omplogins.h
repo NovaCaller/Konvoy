@@ -3,6 +3,7 @@
 #include "config.h"
 
 #include <QHash>
+#include <QSet>
 #include <QList>
 #include <QObject>
 #include <QProcessEnvironment>
@@ -55,7 +56,8 @@ namespace Omp
 // prefetch() asks the shell in the background. Until its first answer, a call that
 // needs it waits for it, up to five seconds; later lookups never wait. omp in Konvoy's
 // own PATH is found there at once, and the shell is asked for its variable()s only,
-// in the background: nothing waits for it, and Notifier's shellAnswered() follows.
+// in the background: only omp's login check waits for them, and Notifier's
+// shellAnswered() follows.
 void prefetch(const QString &shell);
 // Whether the PATH and omp are known, so executable() and installed() answer at once.
 // False while the shell is asked for the first time for omp not in Konvoy's own PATH.
@@ -75,6 +77,12 @@ bool lookAgain(bool askShell = false);
 // there; Konvoy's own value while the shell has not told it (not answered yet). Never
 // waits. Empty when unset.
 QString variable(const QString &name);
+// Whether the shell has told its variable()s, or failed to. False while it is asked
+// for the first time.
+bool variablesKnown();
+// Waits for the shell's first answer, PATH and variables, up to five seconds (for
+// --open and --omp-logins).
+void waitForVariables();
 // Konvoy's environment with the PATH omp is found in (the shell's, or Konvoy's own
 // when omp is there) and the shell's variable()s, for running omp: omp is a bun script
 // and needs to find bun too, and reads its logins where the panes' omp does.
@@ -115,9 +123,12 @@ public:
     static OmpLoginCheck *instance();
 
     // The last result when it is younger than maxAgeMs. Else starts a check (or joins
-    // the one that runs) and returns null; finished(ompDir) follows.
+    // the one that runs) and returns null; finished(ompDir) follows. omp reads its
+    // store where the shell's variables say, so until the shell has told them the
+    // check is held, and starts from its answer.
     const OmpLogins *request(const QString &ompDir, qint64 maxAgeMs = 0);
-    // The same, but waits for the check (for --open and --omp-logins).
+    // The same, but waits for the shell's variables and the check (for --open and
+    // --omp-logins).
     const OmpLogins *wait(const QString &ompDir, qint64 maxAgeMs = 0);
     // The last result, null before the first one.
     const OmpLogins *result(const QString &ompDir) const;
@@ -132,6 +143,7 @@ private:
 
     QHash<QString, OmpLogins> m_results;
     QHash<QString, QProcess *> m_running;
+    QSet<QString> m_held; // agent dirs whose check waits for the shell's variables
 };
 
 // Whether a pane of the account can run the harness.

@@ -933,6 +933,8 @@ void Pane::applyEvent(const QStringList &fields)
         if (untilOk && left > 0) {
             m_pausedUntil = until;
             QTimer::singleShot(int(qMin<qint64>(left + 100, std::numeric_limits<int>::max())), this, &Pane::recompute);
+        } else if (untilOk) {
+            m_pausedUntil = 0; // the last wait is over already
         }
     } else if (event == QLatin1String("SessionEnd")) {
         m_exited = true;
@@ -949,8 +951,9 @@ void Pane::recompute()
     PaneState s = PaneState::Starting;
     if (m_exited) {
         s = PaneState::Exited;
-    } else if (m_pausedUntil > now) {
+    } else if (m_pausedUntil > now && !Theme::needsYou(m_hookState)) {
         // omp's run stays open and its title may spin, but nothing happens until then.
+        // A dialog of another session meanwhile waits for you, so it shows instead.
         s = PaneState::Paused;
     } else if (m_animating) {
         s = PaneState::Working;
@@ -1052,7 +1055,9 @@ void Pane::markSeen()
 
 void Pane::restartClaude()
 {
-    if (!m_terminal || m_state != PaneState::Exited || !m_launched) {
+    // Something the user runs in the pane's shell meanwhile (a claude in an omp pane,
+    // which the pane does not take for its own) would get the command as its input.
+    if (!m_terminal || m_state != PaneState::Exited || !m_launched || m_terminal->foregroundProcessId() > 0) {
         return;
     }
     if (isProgram()) {
@@ -1071,7 +1076,7 @@ void Pane::restartClaude()
     const auto recheck = [this, focus] {
         checkHarness(0, [this, focus](const HarnessCheck &check) {
             m_restarting = false;
-            if (!m_terminal || m_state != PaneState::Exited) {
+            if (!m_terminal || m_state != PaneState::Exited || m_terminal->foregroundProcessId() > 0) {
                 return;
             }
             QString command = check.works() ? launchCommand(m_sessionId) : refusalCommand(check);
@@ -1245,9 +1250,11 @@ void Pane::watchClaude()
         }
         return;
     }
-    // Claude is gone without a SessionEnd (a crash, a kill): the pane shows it.
+    // Claude is gone without a SessionEnd (a crash, a kill): the pane shows it, and its
+    // pause goes as at a SessionEnd.
     if (hadClaude && !m_exited) {
         m_exited = true;
+        m_pausedUntil = 0;
         recompute();
     }
 }

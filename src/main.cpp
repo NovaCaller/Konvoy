@@ -46,6 +46,8 @@ int printOmpLogins(const Config &config)
         err << "konvoy: omp not found, neither in Konvoy's PATH nor in your shell's.\n";
         return 1;
     }
+    // They say where omp keeps its logins; and the shell must not outlive Konvoy.
+    Omp::waitForVariables();
     QStringList dirs;
     for (const Account &account : config.accounts()) {
         if (!dirs.contains(account.ompDir)) {

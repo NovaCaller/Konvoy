@@ -60,8 +60,10 @@ list, so giving one entry a colour leaves the others' as they were.
 
 An account runs two harnesses, Claude Code and omp, or omp only. The new pane
 dialog picks one for each pane. The pane keeps its harness for its whole life,
-through a restart and a restore. Claude Code stays the primary one: the
-factory default, listed first.
+through a restart and a restore. Only a restored Claude Code pane of an account
+that has become omp-only comes back with the harness picked as for `--open`,
+and without its chat, which belongs to Claude Code. Claude Code stays the
+primary one: the factory default, listed first.
 
 * **What an account offers.** Claude Code, unless the account has an
   `OmpLogin` and neither `ConfigDir` nor `Command`: such an account runs omp
@@ -126,8 +128,8 @@ and the accounts bound to it, for each `OmpDir` the accounts use.
 Konvoy refuses omp for an account when no login can be named, when omp does
 not keep it, when an `OmpLogin` email has several organizations in omp and
 names none, when the account's Claude login matches several of omp's logins,
-when omp is not installed (once Konvoy knows where omp is), and for a restored pane whose harness
-the account no longer offers (it became omp-only, or omp was uninstalled). In
+when omp is not installed (once Konvoy knows where omp is), and for a restored omp pane
+when omp was uninstalled. In
 the dialog a refused entry is greyed with the reason below the drop-down, and
 Open stays off when it is the account's only harness. A restored pane, one
 from `--open` and a restart do not start omp: the pane's shell prints the
@@ -145,7 +147,10 @@ lists omp's logins (`{"accounts": [{"provider", "identityKey", "orgName"}]}`)
 from its own store. It revalidates omp's credentials and can reach an auth
 broker if one is configured. It runs when the dialog opens and before an omp
 pane starts; panes restored together share one run per `OmpDir`. A layout
-without omp panes never runs it.
+without omp panes never runs it. When Konvoy finds omp in its own PATH, the
+check waits for the shell's variables all the same (5 s at most): they pick
+the store, and the chat a restored pane continues, which is looked for only
+after the check.
 
 The only login problem outside the dialog: a set `OmpLogin` that differs from
 the account's Claude login, which wins. The usage block shows "OmpLogin
@@ -185,7 +190,8 @@ rate-limit headers of the latest answer in the omp process
 that login, the cache entry omp's own sessions read and keep current from
 those headers. A login that has already hit a limit, by those numbers or by a
 429 answer, gets no handoff, which would be refused too, nor does a chat omp
-is compacting already (by itself or by a typed `/compact`): a later turn or
+is compacting already (by itself, or by a typed `/compact` or `/handoff`, until
+it is done or the next input or run): a later turn or
 check tries again. omp's title stays
 still during a compaction, so at the end of a run,
 while the extension checks the usage of a long chat and hands it off, it
@@ -232,9 +238,11 @@ snapshot: the same key `omp usage accounts` lists and `sessions.restrict`
 matches (a login stored before omp kept organizations has the email alone).
 Should none or several match after all, or the lookup fail, it restricts the
 session to no Claude login, says so once, and looks again at the session's
-next run or request, so a `/login` in the pane takes effect at once. Side
-requests that omp sends under a provider session id of their own (its
-advisor) are restricted at their first request, which names that id; omp
+next run or request, so a `/login` in the pane takes effect at once. Requests
+that omp sends under a provider session id of their own are restricted at
+their first request, which names that id: those of side agents (its
+advisor), and the main chat's first after a `/clear` or `/fresh`, which give
+it a new random id that omp tells extensions of only in that request. omp
 picks that request's login before extensions see it, so the first one can
 still go out on another login, and its rate-limit headers are left out when
 their resets do not match the login's own usage report. The restrictions are
@@ -525,14 +533,18 @@ cannot take away that pane's done.
    until the time it carries, even while omp's title spins: the run stays
    open while omp sleeps until a limit resets, but nothing happens. At that
    time the pane goes back to what the title and the hooks say. `Resumed`,
-   `UserPromptSubmit`, `Stop`, `SessionStart` and `SessionEnd` end the pause
-   earlier. Closing a paused pane asks first.
+   a `Paused` whose time is over, `UserPromptSubmit`, `Stop`, `StopFailure`,
+   `SessionStart`, `SessionEnd` and omp gone without one end the pause
+   earlier. A dialog that waits for you (of another session) shows over the
+   pause. Closing a paused pane asks first.
 
 A dialog hook older than the last start of work is ignored, it was answered.
 A pane that finishes while it has focus in the active window goes straight
 to idle. A pane that shows `exited` offers a Restart button in its header,
 which starts the account command again with `--resume` and the last session
-id.
+id. It does nothing while something else runs in the pane's shell (a claude
+typed into an omp pane, which the pane does not take for its own), which
+would get the command as its input.
 
 ### Hooks setup
 

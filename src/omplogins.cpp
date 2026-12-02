@@ -12,6 +12,7 @@
 #include <QTimer>
 
 #include <unistd.h>
+#include <utility>
 
 namespace
 {
@@ -105,6 +106,8 @@ struct ShellPath {
     bool variablesOnly = false;
     // path and omp are found. A lookup again keeps them until the shell answers.
     bool known = false;
+    // The shell has answered once, or failed to: variables holds all it will tell.
+    bool answered = false;
     QStringList path;
     QString omp;
     QHash<QString, QString> variables; // of shellVariables, once the shell told them
@@ -147,6 +150,7 @@ void takeShell(QProcess *process)
         return; // taken already
     }
     s.process = nullptr;
+    s.answered = true;
     const QString out = QString::fromLocal8Bit(process->readAllStandardOutput());
     process->deleteLater();
     const std::optional<QString> pathValue = markedValue(out, QStringLiteral("PATH"));
@@ -242,6 +246,18 @@ bool takeOwnOmp()
     return true;
 }
 
+// Waits for a shell ask under way, giving it up after its time.
+void waitForShell()
+{
+    if (QProcess *process = shellPath().process) {
+        if (!process->waitForFinished(shellTimeoutMs)) {
+            process->kill();
+            process->waitForFinished(500);
+        }
+        takeShell(process); // when it has not ended even so
+    }
+}
+
 const ShellPath &resolved()
 {
     ShellPath &s = shellPath();
@@ -251,13 +267,7 @@ const ShellPath &resolved()
     // The first lookup only: a caller that needs the answer before the shell gave it
     // waits for it.
     startShell();
-    if (QProcess *process = s.process) {
-        if (!process->waitForFinished(shellTimeoutMs)) {
-            process->kill();
-            process->waitForFinished(500);
-        }
-        takeShell(process); // when it has not ended even so
-    }
+    waitForShell();
     return s;
 }
 }
@@ -420,6 +430,17 @@ QString variable(const QString &name)
     return it != s.variables.constEnd() ? it.value() : qEnvironmentVariable(name.toLocal8Bit().constData());
 }
 
+bool variablesKnown()
+{
+    return shellPath().answered;
+}
+
+void waitForVariables()
+{
+    resolved();
+    waitForShell();
+}
+
 QProcessEnvironment environment()
 {
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -441,6 +462,15 @@ QProcessEnvironment environment()
 OmpLoginCheck::OmpLoginCheck(QObject *parent)
     : QObject(parent)
 {
+    // Held checks start once the shell has told the variables omp's store goes by.
+    connect(Omp::Notifier::instance(), &Omp::Notifier::shellAnswered, this, [this] {
+        const QSet<QString> held = std::exchange(m_held, {});
+        for (const QString &ompDir : held) {
+            if (!m_running.contains(ompDir)) {
+                start(ompDir);
+            }
+        }
+    });
 }
 
 OmpLoginCheck *OmpLoginCheck::instance()
@@ -468,8 +498,13 @@ const OmpLogins *OmpLoginCheck::request(const QString &ompDir, qint64 maxAgeMs)
         m_results.insert(ompDir, none);
         return result(ompDir);
     }
-    if (!m_running.contains(ompDir)) {
+    if (m_running.contains(ompDir) || m_held.contains(ompDir)) {
+        return nullptr;
+    }
+    if (Omp::variablesKnown()) {
         start(ompDir);
+    } else {
+        m_held.insert(ompDir);
     }
     return nullptr;
 }
@@ -479,7 +514,11 @@ const OmpLogins *OmpLoginCheck::wait(const QString &ompDir, qint64 maxAgeMs)
     if (const OmpLogins *done = request(ompDir, maxAgeMs)) {
         return done;
     }
-    // finished() comes out of waitForFinished, and take() stores the result.
+    // finished() comes out of waitForFinished, and take() stores the result. A held
+    // check starts from the shell's answer.
+    if (m_held.contains(ompDir)) {
+        Omp::waitForVariables();
+    }
     if (QProcess *process = m_running.value(ompDir)) {
         process->waitForFinished(checkTimeoutMs);
         if (m_running.value(ompDir) == process) {

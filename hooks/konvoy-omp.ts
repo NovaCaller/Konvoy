@@ -1,7 +1,7 @@
 /**
  * Konvoy's extension for omp. Konvoy adds `--extension <this file>` to an omp pane's
  * command. Outside a Konvoy pane (KONVOY_PANE unset), or when Konvoy is gone, it does
- * nothing. It does five things:
+ * nothing. It does six things:
  *
  * 1. Events. It tells Konvoy what the session is doing, as Konvoy's hook does for
  *    Claude Code; omp runs no Claude Code hooks. It appends one line per event to the
@@ -17,10 +17,12 @@
  *    another login, not even when this one hits its limit. omp may still spend a saved
  *    reset on this login, as its claudeResets settings allow. Konvoy starts omp only
  *    once it has found that login in omp; should it be missing anyway, the session can
- *    reach no Claude login until it is there (a /login in the pane). Side agents that
- *    omp runs under a session id of their own (the advisor) are bound at their first
- *    request, which may still go out on another login: omp picks a request's login
- *    before extensions see the request. A session lifts its bindings, its side
+ *    reach no Claude login until it is there (a /login in the pane). Requests that omp
+ *    sends under a provider session id of its own are bound at their first request,
+ *    which may still go out on another login: omp picks a request's login before
+ *    extensions see the request. Those are its side agents' (the advisor), and the
+ *    main chat's after a /clear or /fresh, which give it a new random id that omp
+ *    tells extensions of only in that request. A session lifts its bindings, its side
  *    agents' too, when it ends.
  *
  * 3. Handoff. A prompt cache belongs to one login and lasts at most an hour, so a long
@@ -556,11 +558,12 @@ export default function konvoy(pi: ExtensionAPI): void {
 		}
 	};
 	// omp sends some requests under a provider session id of their own, which no event
-	// names beforehand: its advisor and other side agents of a session. Unbound, omp
-	// ranks every stored login for them. The request names that id in its metadata, so
-	// it is bound at its first request, which may still go out on another login: omp
-	// picks a request's login before extensions see the request. It picks the login for
-	// each request anew, so the ones after it stay on the pane's login.
+	// names beforehand: its advisor and other side agents of a session, and the main
+	// chat after a /clear or /fresh, which give it a new random id. Unbound, omp ranks
+	// every stored login for them. The request names that id in its metadata, so it is
+	// bound at its first request, which may still go out on another login: omp picks a
+	// request's login before extensions see the request. It picks the login for each
+	// request anew, so the ones after it stay on the pane's login.
 	const bindRequest = (ctx: ExtensionContext, payload: unknown): void => {
 		if (!fromKonvoy) return;
 		const request = requestIdentity(payload);
@@ -568,7 +571,9 @@ export default function konvoy(pi: ExtensionAPI): void {
 		const known = bound.has(request.session);
 		bindId(ctx, request.session);
 		if (!known && login?.accountId && request.account && request.account !== login.accountId) {
-			pi.logger.warn("Konvoy: a side request went out on another login before its session was bound", { session: request.session });
+			pi.logger.warn("Konvoy: a request under a new provider session id went out on another login before the id was bound", {
+				session: request.session,
+			});
 		}
 	};
 	// A session that ends lifts its restrictions, as omp lifts a subagent's account
@@ -690,9 +695,11 @@ export default function konvoy(pi: ExtensionAPI): void {
 	// so a failed one holds until the next input or run. Typed during a run, a plain
 	// /compact waits in omp's queue until the run yields: the hold starts then, so the
 	// run's dialogs still show. A /handoff runs at once in the background, so it is
-	// not queued.
+	// not queued, and the title is left alone; the handoff check leaves it be until
+	// it is done, or the next input or run.
 	let manualCompactHeld = false;
 	let manualCompactQueued = false;
+	let manualHandoffRuns = false;
 	const releaseManualCompact = (ctx: ExtensionContext): void => {
 		if (!manualCompactHeld) return;
 		manualCompactHeld = false;
@@ -761,7 +768,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 			const due = windowPastMark(withTrigger(await loginWindows(ctx, current), trigger), handoffMarks);
 			if (!due || due.exhausted) return;
 			// A compaction under way: a later turn or check tries again.
-			if (compacting.has(session) || (ownSession(ctx) && manualCompactHeld)) return;
+			if (compacting.has(session) || (ownSession(ctx) && (manualCompactHeld || manualHandoffRuns))) return;
 			const key = `${session}|${windowKey(due)}`;
 			// A handoff tried, now or before, spends the session's check for the window.
 			prompted.add(key);
@@ -854,9 +861,11 @@ export default function konvoy(pi: ExtensionAPI): void {
 
 	// ------------------------------------------------------------------ pauses
 
-	// The pane is paused while any session waits; it says until the last wait ends.
+	// The pane is paused while any session waits; it says until the last wait ends. A
+	// wait that is over stays listed until its retry has settled, and counts no more.
 	const reportPause = (ctx: ExtensionContext): void => {
-		const until = Math.max(0, ...pauses.values());
+		const now = Date.now();
+		const until = Math.max(0, ...[...pauses.values()].filter(end => end > now));
 		if (until > 0) write(ctx, "Paused", "", (until / 1000).toFixed(3));
 		else write(ctx, "Resumed");
 	};
@@ -872,6 +881,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 		track(ctx);
 		if (!ownSession(ctx)) return;
 		stopWatching(ctx);
+		manualHandoffRuns = false; // the typed one hands off the chat left
 		reportUsageLater(ctx);
 		// The login's resets from its own report, before an answer's headers are trusted.
 		void reportUsage(ctx).catch(error => pi.logger.warn("Konvoy: the usage report failed", { error: String(error) }));
@@ -920,6 +930,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 		track(ctx); // also a run without a prompt: a restored turn, a wake
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
+		manualHandoffRuns = false;
 		for (const release of runEndsHold) release();
 		runEndsHold.clear();
 		runs++;
@@ -941,14 +952,18 @@ export default function konvoy(pi: ExtensionAPI): void {
 	pi.on("input", (event, ctx) => {
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
+		manualHandoffRuns = false;
 		const typed = /^\/(compact|handoff)(?=\s|$)\s*(\S*)/.exec(event.text.trim());
 		if (!typed) return;
 		if (ctx.isIdle()) holdManualCompact(ctx);
 		// A /compact with a handoff mode runs at once in the background; only a plain one queues.
 		else if (typed[1] === "compact" && typed[2].toLowerCase() !== "handoff") manualCompactQueued = true;
+		else manualHandoffRuns = true;
 	});
 	pi.on("session_compact", (_event, ctx) => {
-		if (ownSession(ctx)) releaseManualCompact(ctx);
+		if (!ownSession(ctx)) return;
+		releaseManualCompact(ctx);
+		manualHandoffRuns = false;
 	});
 	// Automatic compactions: at a threshold, on overflow, and while idle.
 	pi.on("auto_compaction_start", (_event, ctx) => {
