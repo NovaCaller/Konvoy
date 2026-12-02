@@ -696,10 +696,12 @@ export default function konvoy(pi: ExtensionAPI): void {
 	// /compact waits in omp's queue until the run yields: the hold starts then, so the
 	// run's dialogs still show. A /handoff runs at once in the background, so it is
 	// not queued, and the title is left alone; the handoff check leaves it be until
-	// it is done, or the next input or run.
+	// it is done, or the next input, or a run omp does not go on with by itself.
 	let manualCompactHeld = false;
 	let manualCompactQueued = false;
 	let manualHandoffRuns = false;
+	// The last run ended with omp going on at once, so the next agent_start is its own.
+	let runContinues = false;
 	const releaseManualCompact = (ctx: ExtensionContext): void => {
 		if (!manualCompactHeld) return;
 		manualCompactHeld = false;
@@ -913,9 +915,12 @@ export default function konvoy(pi: ExtensionAPI): void {
 	});
 	// The login's windows as of each Claude answer, fresher than omp's usage report, in
 	// any session of the omp process. omp hands extensions the answers of side requests
-	// too; one served by another login (see bindRequest) shows other resets and is left out.
+	// too; one served by another login (see bindRequest) is left out: by the org that
+	// answered, else by its other resets, which also catch a login of the same org.
 	pi.on("after_provider_response", (event, ctx) => {
 		if (!login || ctx.model?.provider !== PROVIDER) return;
+		const org = event.headers["anthropic-organization-id"];
+		if (login.org && typeof org === "string" && lower(org) !== login.org) return;
 		const parsed = headerWindows(event.headers);
 		if (parsed.length === 0 || !loginResets(parsed)) return;
 		const windows = withKnownResets(parsed);
@@ -930,7 +935,8 @@ export default function konvoy(pi: ExtensionAPI): void {
 		track(ctx); // also a run without a prompt: a restored turn, a wake
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
-		manualHandoffRuns = false;
+		if (!runContinues) manualHandoffRuns = false;
+		runContinues = false;
 		for (const release of runEndsHold) release();
 		runEndsHold.clear();
 		runs++;
@@ -1017,7 +1023,8 @@ export default function konvoy(pi: ExtensionAPI): void {
 		// Another run follows at once; only background work keeps the pane from done.
 		// A session that waits for its background jobs or subagents ends no turn; its
 		// check (track) runs once a window shows past the mark.
-		if (event.willContinue && !event.awaitingAsyncWork) return;
+		runContinues = !!event.willContinue && !event.awaitingAsyncWork;
+		if (runContinues) return;
 		// The /compact typed during the run starts now.
 		if (manualCompactQueued) holdManualCompact(ctx);
 		const run = runs;

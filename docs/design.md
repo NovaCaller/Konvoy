@@ -191,7 +191,7 @@ that login, the cache entry omp's own sessions read and keep current from
 those headers. A login that has already hit a limit, by those numbers or by a
 429 answer, gets no handoff, which would be refused too, nor does a chat omp
 is compacting already (by itself, or by a typed `/compact` or `/handoff`, until
-it is done or the next input or run): a later turn or
+it is done or the next input, or a run omp does not go on with by itself): a later turn or
 check tries again. omp's title stays
 still during a compaction, so at the end of a run,
 while the extension checks the usage of a long chat and hands it off, it
@@ -244,8 +244,10 @@ their first request, which names that id: those of side agents (its
 advisor), and the main chat's first after a `/clear` or `/fresh`, which give
 it a new random id that omp tells extensions of only in that request. omp
 picks that request's login before extensions see it, so the first one can
-still go out on another login, and its rate-limit headers are left out when
-their resets do not match the login's own usage report. The restrictions are
+still go out on another login. Its rate-limit headers are left out when the
+answer names another organization than the login's, or when their resets do
+not match the login's own usage report, which also catches a login of the
+same organization. The restrictions are
 lifted at `session_shutdown`.
 
 It writes the bound login's 5 hour and 7 day windows and saved resets as the
