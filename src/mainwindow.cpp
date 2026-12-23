@@ -247,10 +247,10 @@ void MainWindow::newPane()
         }
         return;
     }
-    openPane(dialog.accountKey(), dialog.folder(), dialog.sessionId(), dialog.harness());
+    openPane(dialog.accountKey(), dialog.folder(), dialog.sessionId(), dialog.harness(), true);
 }
 
-Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, const QString &resumeSession, std::optional<Harness> harness)
+Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, const QString &resumeSession, std::optional<Harness> harness, bool logIn)
 {
     const Account *account = m_config->account(accountKey);
     if (!account) {
@@ -282,7 +282,7 @@ Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, con
             harness = Harnesses::preferred(*m_config, *account, OmpLoginCheck::instance()->result(account->ompDir));
         }
     }
-    auto *pane = new Pane(m_config, *account, harness.value_or(Harness::Claude), dir, resumeSession, m_grid);
+    auto *pane = new Pane(m_config, *account, harness.value_or(Harness::Claude), dir, resumeSession, logIn, m_grid);
     adoptPane(pane);
     return pane;
 }

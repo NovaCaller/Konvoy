@@ -8,7 +8,8 @@
 #   ConfigDir  the account's CLAUDE_CONFIG_DIR, ~/.claude for the default one
 #   OmpCommand optional, what the pane's shell runs to start omp, omp by default.
 #              omp itself must still be on Konvoy's PATH or the interactive shell's:
-#              finding omp and checking its logins run omp, not OmpCommand.
+#              finding omp, checking its logins and logging in run omp, not
+#              OmpCommand.
 #   OmpDir     optional, omp's agent folder, whose sessions folder holds omp's
 #              chats, ~/.omp/agent by default. Konvoy runs omp with
 #              PI_CODING_AGENT_DIR set to it. A shell that sets PI_CONFIG_DIR
@@ -45,12 +46,14 @@ ConfigDir=~/.claude
 #
 # An omp pane runs on the account's login only: the Claude login in
 # ~/.claude.json for the default ~/.claude (else <ConfigDir>/.claude.json),
-# else OmpLogin. omp needs that login too: log in to
-# it once with /login in omp. omp keeps all its logins together; Konvoy picks
-# the account's for each pane, and starts no omp without it.
+# else OmpLogin. omp needs that login too: an omp pane without it logs in to
+# it in omp first (from the new pane dialog at once, else with Restart). omp
+# keeps all its logins together; Konvoy picks the account's for each pane, and
+# starts no omp without it.
 #
-# An account that runs omp only, without Claude Code: add its key to Accounts,
-# log in to it with /login in omp, and take its line from konvoy --omp-logins.
+# An account that runs omp only, without Claude Code: add its key to Accounts
+# with OmpLogin set to its email. Its first omp pane logs in to it; then
+# konvoy --omp-logins prints the line with its organization.
 #
 # [Account C]
 # Name=omp

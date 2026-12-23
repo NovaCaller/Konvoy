@@ -455,6 +455,11 @@ QProcessEnvironment environment()
     }
     return env;
 }
+
+QStringList loginArguments()
+{
+    return {QStringLiteral("login"), provider};
+}
 }
 
 // ---------------------------------------------------------------- OmpLoginCheck
@@ -683,8 +688,11 @@ HarnessCheck check(const Account &account, Harness harness, const OmpLogins *omp
     const QList<Login> found = Logins::matching(*wanted, ompLogins->logins);
     const QString source = claude ? QStringLiteral("the Claude login of %1").arg(account.name) : QStringLiteral("OmpLogin");
     if (found.isEmpty()) {
-        return refuse(QStringLiteral("omp has no login for %1. Log in to it with /login in omp.").arg(source),
-                      QStringLiteral("Looked for %1 in %2.").arg(wanted->key(), where));
+        // A login of another email or organization in omp leaves this one refused all
+        // the same: the account is only ever bound to its own.
+        refuse(QStringLiteral("omp has no login for %1.").arg(source), QStringLiteral("Looked for %1 in %2.").arg(wanted->key(), where));
+        out.loginHelps = true;
+        return out;
     }
     if (found.size() > 1) {
         QStringList orgs;

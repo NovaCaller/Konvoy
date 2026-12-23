@@ -41,6 +41,9 @@
 namespace
 {
 constexpr int headerHeight = 28;
+// How long the check after omp's login waits for the pane's shell: the fresh shell's
+// start files may still run their programs.
+constexpr qint64 shellFreeWaitMs = 10000;
 
 // Claude Code puts a status glyph in front of its terminal title ("◐ Fix the banner").
 QString stripStatusGlyph(const QString &caption)
@@ -385,7 +388,8 @@ bool PaneHeader::event(QEvent *event)
 
 // ---------------------------------------------------------------- Pane
 
-Pane::Pane(const Config *config, const Account &account, Harness harness, const QString &folder, const QString &resumeSession, QWidget *parent)
+Pane::Pane(const Config *config, const Account &account, Harness harness, const QString &folder, const QString &resumeSession, bool logIn,
+           QWidget *parent)
     : QWidget(parent)
     , m_config(config)
     , m_id(QUuid::createUuid().toString(QUuid::WithoutBraces))
@@ -393,6 +397,7 @@ Pane::Pane(const Config *config, const Account &account, Harness harness, const 
     , m_harness(harness)
     , m_folder(folder)
     , m_stateSince(QDateTime::currentMSecsSinceEpoch())
+    , m_logIn(logIn)
 {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -596,12 +601,18 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
     if (!createTerminal()) {
         return;
     }
+    // Before the command, which may name it: omp's login tells its end there.
+    openEventFile();
     // A harness that cannot start (no login omp keeps, omp gone, an account that runs
     // omp only now) does not start: its shell prints why, and the pane shows exited.
-    // The chat stays for a restart.
+    // The chat stays for a restart. A pane from the dialog whose omp lacks only the
+    // account's login logs in to it instead, and starts omp once omp has it. Restored
+    // panes and --open do not: several at once would each open the browser.
     const bool refused = !isProgram() && check.state != HarnessCheck::State::Works;
+    m_loggingIn = refused && m_logIn && check.loginHelps;
+    m_logIn = false;
     bool resumes = false;
-    const QString command = refused ? refusalCommand(check) : launchCommand(resumeSession, &resumes);
+    const QString command = m_loggingIn ? loginCommand(check) : refused ? refusalCommand(check) : launchCommand(resumeSession, &resumes);
     if (!refused && !resumes && !m_sessionId.isEmpty()) {
         // The chat to continue is gone: the saved layout forgets it too.
         m_sessionId.clear();
@@ -644,7 +655,6 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
         previous.append(qEnvironmentVariableIsSet(name.constData()) ? std::optional<QByteArray>(qgetenv(name.constData())) : std::nullopt);
         qputenv(name.constData(), value.toLocal8Bit());
     }
-    openEventFile();
     const QString helper = paneHelperPath();
     m_terminal->startProgram(helper, {helper});
     for (qsizetype i = 0; i < vars.size(); ++i) {
@@ -670,11 +680,42 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
 QString Pane::refusalCommand(const HarnessCheck &check) const
 {
     const QStringList lines{QStringLiteral("konvoy: %1 cannot run %2 in this pane.").arg(m_account.name, Harnesses::name(m_harness)),
-                            QStringLiteral("konvoy: ") + check.reason, QStringLiteral("konvoy: Restart in the header tries again.")};
+                            QStringLiteral("konvoy: ") + check.reason,
+                            check.loginHelps ? QStringLiteral("konvoy: Restart in the header logs in to it here.")
+                                             : QStringLiteral("konvoy: Restart in the header tries again.")};
     // A space first keeps a restart's line out of the shell's history.
     QString command = QStringLiteral(" printf '%s\\n'");
     for (const QString &line : lines) {
         command += QLatin1Char(' ') + shellQuote(line);
+    }
+    return command;
+}
+
+QString Pane::loginCommand(const HarnessCheck &check) const
+{
+    const QStringList lines{QStringLiteral("konvoy: ") + check.reason,
+                            QStringLiteral("konvoy: Logging in to it in omp. Sign in with that login in the browser; omp starts here once it has it.")};
+    QString command = QStringLiteral(" printf '%s\\n'");
+    for (const QString &line : lines) {
+        command += QLatin1Char(' ') + shellQuote(line);
+    }
+    // The login runs in sh, in place of the pane's shell. A Ctrl-C that cancels it stops
+    // the rest of the user's shell's command line, or the whole shell when it runs the
+    // pane's first command; sh waits it out (the trap), so the pane hears of the end,
+    // logged in, failed or cancelled, through its event file and goes on in a fresh
+    // shell. Its words come as arguments, so the script holds no ' and no double
+    // backslash, the two that fish reads otherwise than a POSIX shell in quotes.
+    // The omp, PATH and agent dir the login check runs with, not OmpCommand, and no omp
+    // profile, which Konvoy unsets for itself: the login must land where the check
+    // looks for it, also from a shell older than omp's install. The check decides
+    // afterwards, so a login of another email or organization starts nothing.
+    command += QStringLiteral("; exec /bin/sh -c ")
+        + shellQuote(QStringLiteral("trap : INT; search=$1 agent=$2 events=$3; shift 3; "
+                                    "env -u OMP_PROFILE -u PI_PROFILE PATH=\"$search\" PI_CODING_AGENT_DIR=\"$agent\" \"$0\" \"$@\"; "
+                                    "printf \"%s\\t%s\\n\" 0 LoginEnded >> \"$events\"; exec \"$KONVOY_SHELL\" -i"));
+    for (const QString &word : QStringList{Omp::executable(), Omp::environment().value(QStringLiteral("PATH")), m_account.ompDir, m_eventFile}
+                                   + Omp::loginArguments()) {
+        command += QLatin1Char(' ') + shellQuote(word);
     }
     return command;
 }
@@ -865,6 +906,16 @@ void Pane::applyEvent(const QStringList &fields)
     bool ok = false;
     const qint64 at = qint64(QString(fields.at(0)).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok) * 1000);
     const QString event = fields.at(1);
+    // The pane's shell ran omp's login (see loginCommand), and it is over, whatever came
+    // of it: the pane checks again as Restart does, without logging in again. It is no
+    // event of the harness's.
+    if (event == QLatin1String("LoginEnded")) {
+        if (m_loggingIn) {
+            m_loggingIn = false;
+            restart(false);
+        }
+        return;
+    }
     const QString session = fields.value(2);
     const QString tool = fields.value(3);
     const QString type = fields.value(4);
@@ -1055,9 +1106,19 @@ void Pane::markSeen()
 
 void Pane::restartClaude()
 {
+    restart(true);
+}
+
+void Pane::restart(bool logIn)
+{
     // Something the user runs in the pane's shell meanwhile (a claude in an omp pane,
-    // which the pane does not take for its own) would get the command as its input.
-    if (!m_terminal || m_state != PaneState::Exited || !m_launched || m_terminal->foregroundProcessId() > 0) {
+    // which the pane does not take for its own) or omp's login, which runs in the
+    // shell's place, would get the command as its input. A click does nothing then.
+    // The check after a login waits for the shell instead: a fresh one starts right
+    // after the login (see loginCommand), and its start files may still run their
+    // programs.
+    const qint64 freeBy = QDateTime::currentMSecsSinceEpoch() + (logIn ? 0 : shellFreeWaitMs);
+    if (!m_terminal || m_state != PaneState::Exited || !m_launched || m_loggingIn || (logIn && m_terminal->foregroundProcessId() > 0)) {
         return;
     }
     if (isProgram()) {
@@ -1073,28 +1134,11 @@ void Pane::restartClaude()
     m_restarting = true;
     // The terminal takes the keys afterwards unless they went elsewhere meanwhile.
     const QPointer<QWidget> focus = window()->focusWidget();
-    const auto recheck = [this, focus] {
-        checkHarness(0, [this, focus](const HarnessCheck &check) {
-            m_restarting = false;
-            if (!m_terminal || m_state != PaneState::Exited || m_terminal->foregroundProcessId() > 0) {
-                return;
-            }
-            QString command = check.works() ? launchCommand(m_sessionId) : refusalCommand(check);
-            if (m_refused && check.works()) {
-                // The shell that printed the refusal started before the cause was fixed,
-                // and installing omp (or bun) changes the PATH its start files set. The
-                // pane's helper starts a fresh interactive shell, which reads them again,
-                // as at the pane's start; KONVOY_DIR and KONVOY_SHELL are still in this
-                // shell's environment. Plain words only, for any shell (fish too). A
-                // harness still refused prints why in the current shell, since its quoted
-                // lines would need quoting twice here.
-                command = QStringLiteral(" exec env KONVOY_COMMAND=") + shellQuote(command) + QLatin1Char(' ') + shellQuote(paneHelperPath());
-            }
-            m_refused = !check.works();
-            m_terminal->sendInput(command + QLatin1Char('\n'));
-            if (window()->focusWidget() == focus) {
-                focusTerminal();
-            }
+    const auto recheck = [this, focus, logIn, freeBy] {
+        checkHarness(0, [this, focus, logIn, freeBy](const HarnessCheck &check) {
+            whenShellFree(freeBy, [this, focus, logIn, check](bool free) {
+                restartWith(check, logIn, free, focus);
+            });
         });
     };
     // An omp that was not found is looked for again, in the shell's PATH read anew;
@@ -1108,6 +1152,52 @@ void Pane::restartClaude()
         return;
     }
     recheck();
+}
+
+void Pane::whenShellFree(qint64 until, const std::function<void(bool)> &next)
+{
+    if (!m_terminal || m_terminal->foregroundProcessId() <= 0) {
+        next(m_terminal != nullptr);
+        return;
+    }
+    if (QDateTime::currentMSecsSinceEpoch() >= until) {
+        next(false);
+        return;
+    }
+    QTimer::singleShot(250, this, [this, until, next] {
+        whenShellFree(until, next);
+    });
+}
+
+void Pane::restartWith(const HarnessCheck &check, bool logIn, bool shellFree, const QPointer<QWidget> &focus)
+{
+    m_restarting = false;
+    // Not typed into what runs in the shell's foreground (the user's), nor into
+    // a pane that is no longer exited.
+    if (!shellFree || !m_terminal || m_state != PaneState::Exited) {
+        return;
+    }
+    // After a login only its result counts: a login cancelled, failed or of
+    // another email or organization prints why, and only Restart logs in again.
+    const bool login = logIn && !check.works() && check.loginHelps;
+    QString command = check.works() ? launchCommand(m_sessionId) : login ? loginCommand(check) : refusalCommand(check);
+    if (m_refused && check.works()) {
+        // The shell that printed the refusal started before the cause was fixed,
+        // and installing omp (or bun) changes the PATH its start files set. The
+        // pane's helper starts a fresh interactive shell, which reads them again,
+        // as at the pane's start; KONVOY_DIR and KONVOY_SHELL are still in this
+        // shell's environment. Plain words only, for any shell (fish too). A
+        // harness still refused prints why in the current shell, since its quoted
+        // lines would need quoting twice here, and omp's login runs there too
+        // (it brings the PATH it needs).
+        command = QStringLiteral(" exec env KONVOY_COMMAND=") + shellQuote(command) + QLatin1Char(' ') + shellQuote(paneHelperPath());
+    }
+    m_refused = !check.works();
+    m_loggingIn = login;
+    m_terminal->sendInput(command + QLatin1Char('\n'));
+    if (window()->focusWidget() == focus) {
+        focusTerminal();
+    }
 }
 
 bool Pane::canRestart() const
@@ -1216,6 +1306,10 @@ void Pane::watchClaude()
     }
     if (isProgram()) {
         watchProgram();
+        return;
+    }
+    // omp's login runs as omp too, but the pane stays exited until its own omp starts.
+    if (m_loggingIn) {
         return;
     }
     // Same claude (or omp) as last time: nothing to do, and no /proc scan.

@@ -59,8 +59,10 @@ class Pane : public QWidget
     Q_OBJECT
 public:
     // With a session id the pane continues that chat instead of starting a new one.
+    // logIn: an omp pane whose login omp lacks logs in to it at once (see loginCommand);
+    // without, it says so like any refused pane, and Restart logs in.
     Pane(const Config *config, const Account &account, Harness harness, const QString &folder, const QString &resumeSession = QString(),
-         QWidget *parent = nullptr);
+         bool logIn = false, QWidget *parent = nullptr);
 
     // Drag and drop of a header carries the pane id in this format.
     static const QString mimeType;
@@ -95,7 +97,8 @@ public:
     // The user has looked at the pane: done becomes idle.
     void markSeen();
     // Starts Claude (or omp) again in the pane's shell, continuing the last chat. The
-    // harness is checked again first: omp may have the login by now.
+    // harness is checked again first: omp may have the login by now. When omp lacks
+    // only the account's login, the shell logs in to it first.
     void restartClaude();
     bool canRestart() const;
 
@@ -147,6 +150,20 @@ private:
     QString launchCommand(const QString &resumeSession, bool *resumes = nullptr) const;
     // Prints why the harness cannot start, in place of it.
     QString refusalCommand(const HarnessCheck &check) const;
+    // For omp lacking the account's login (HarnessCheck::loginHelps): says so and runs
+    // omp's login in OmpDir, as the login check reads it, then a fresh shell. Its end,
+    // logged in, failed or cancelled, comes back as a LoginEnded event, and the pane
+    // checks again (see restart).
+    QString loginCommand(const HarnessCheck &check) const;
+    // Restart's work: checks the harness again and starts it, or logs in to omp first
+    // when logIn and only that login is missing, or prints why it cannot start. Without
+    // logIn (after a login) it waits for the shell to be free, see whenShellFree.
+    void restart(bool logIn);
+    // Calls next(true) once nothing runs in the foreground of the pane's shell, polling
+    // until `until` (ms since the epoch), else next(false).
+    void whenShellFree(qint64 until, const std::function<void(bool)> &next);
+    // Types what restart() decided into the shell, unless it was not free.
+    void restartWith(const HarnessCheck &check, bool logIn, bool shellFree, const QPointer<QWidget> &focus);
     void setAccount(const Account &account);
     void releaseReservedShortcuts();
     void adoptSession();
@@ -181,7 +198,9 @@ private:
     TerminalInterface *m_terminal = nullptr;
     bool m_launched = false; // the shell runs; an omp pane starts it once its login is checked
     bool m_restarting = false; // a restart waits for the shell's PATH or omp's logins
-    bool m_refused = false;    // the harness was refused: the shell only printed why
+    bool m_refused = false;    // the harness was refused: the shell only printed why, or logs in
+    bool m_logIn = false;      // logs in at the start when omp lacks only the login
+    bool m_loggingIn = false;  // the shell runs omp's login: that omp is not the pane's
     QString m_sessionPath; // D-Bus path of the Konsole session inside this process
     qint64 m_claudePid = 0; // the harness's process (claude or omp) last seen in this pane
     QString m_sessionId;

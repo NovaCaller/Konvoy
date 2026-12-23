@@ -86,7 +86,7 @@ primary one: the factory default, listed first.
   with those variables, which pick omp's store and the temp folder its chat
   folder names start from (see the chats row and "Logins"). Until the shell has
   told the PATH, omp is pending; the shell is given 5 s at most, then Konvoy
-  goes on with its own PATH. Detection and the login check run `omp` itself, not
+  goes on with its own PATH. Detection, the login check and logging in run `omp` itself, not
   `OmpCommand`, so `omp` must be on Konvoy's PATH or the interactive shell's;
   `OmpCommand` only changes what the pane runs. Konvoy unsets `OMP_PROFILE` and
   `PI_PROFILE` at start, since an omp profile would move omp to another store.
@@ -133,7 +133,34 @@ when omp was uninstalled. In
 the dialog a refused entry is greyed with the reason below the drop-down, and
 Open stays off when it is the account's only harness. A restored pane, one
 from `--open` and a restart do not start omp: the pane's shell prints the
-reason and the pane shows exited. Restart checks again, and looks for omp
+reason and the pane shows exited.
+
+Only omp lacking the login is mended by logging in, so only that refusal
+offers it; every other one stays as it is. In the dialog such an omp entry
+stays choosable, its reason says Open logs in, and Open opens a pane whose
+shell logs in to omp instead of starting it:
+`PI_CODING_AGENT_DIR=<OmpDir> omp login anthropic`, the same omp and agent
+folder the check runs (not `OmpCommand`), so the login lands where the check
+looks. omp prints the sign-in link and opens it in the browser; the user signs
+in with the account's login there. The login runs in `sh` in place of the
+pane's shell, as a Ctrl-C that cancels it would also end the rest of the
+shell's command line, or the pane's first shell itself. When omp's login ends,
+whatever came of it, `sh` appends a `LoginEnded` line to the pane's event file
+and starts a fresh shell, and the pane checks again as Restart does: with the
+login in omp, omp starts in a fresh shell, bound as always. Unlike a click on
+Restart, this check waits up to 10 s for the shell to have nothing in its
+foreground, as the fresh shell's start files may still run programs; past
+that the pane stays exited, and Restart starts omp. A login cancelled or
+failed, or one the account is not bound to (another email, or another
+organization than the one it names; omp keeps it, Konvoy leaves it there),
+leaves the check as it was: the pane prints the reason, and logs in again only
+on Restart.
+Restored panes and ones from `--open` print the reason with "Restart in the
+header logs in to it here" rather than logging in at once, as several at once
+would each open the browser; their Restart logs in. While omp's login runs the
+pane shows exited, and its Restart does nothing until the login ends.
+
+Restart checks again, and looks for omp
 again in a fresh run of the shell, so an omp installed since is found; it
 starts omp in a fresh interactive shell too (`exec $SHELL -i -c ...`), which
 reads the PATH its start files set now. Restart's lookup does not make it
@@ -439,8 +466,10 @@ Copy, paste and search come from the embedded Konsole terminal.
   drop-down the user has not touched: a choice made by hand stays while
   that harness can start (a refused one falls back to the preferred
   harness). A refused
-  entry is greyed with the reason below. A program greys the drop-down out
-  with the folder and the conversation.
+  entry is greyed with the reason below. omp lacking the account's login is
+  the exception: it stays choosable, though not picked first, and its pane
+  logs in to omp before it starts omp (see "Logins"). A program greys the
+  drop-down out with the folder and the conversation.
 
 ## States
 

@@ -365,13 +365,16 @@ void NewPaneDialog::fillHarnesses(bool chats)
             const QString runs = h == Harness::Omp ? QStringLiteral("Runs the account's OmpCommand, omp by default")
                                                    : QStringLiteral("Runs the account's Command");
             m_harnessBox->setItemData(m_harnessBox->count() - 1, check.detail.isEmpty() ? runs : runs + QLatin1Char('\n') + check.detail, Qt::ToolTipRole);
-            if (check.state == HarnessCheck::State::Refused && model) {
+            // omp lacking the login stays to choose: its pane logs in to it first.
+            if (check.state == HarnessCheck::State::Refused && !check.loginHelps && model) {
                 model->item(m_harnessBox->count() - 1)->setEnabled(false);
             }
         }
-        // A choice made by hand stays while it can start; else the first that works.
+        // A choice made by hand stays while it can start (or log in first); else the
+        // first that works.
         Harness pick = Harnesses::order(*m_config, account ? *account : Account()).first();
-        if (m_harnessTouched && m_checks.contains(int(m_chosen)) && m_checks.value(int(m_chosen)).state != HarnessCheck::State::Refused) {
+        const HarnessCheck chosen = m_checks.value(int(m_chosen));
+        if (m_harnessTouched && m_checks.contains(int(m_chosen)) && (chosen.state != HarnessCheck::State::Refused || chosen.loginHelps)) {
             pick = m_chosen;
         } else if (account) {
             pick = Harnesses::preferred(*m_config, *account, logins);
@@ -390,6 +393,10 @@ void NewPaneDialog::fillHarnesses(bool chats)
         if (it.value().state == HarnessCheck::State::Refused) {
             reason = it.value().reason;
             detail = it.value().detail;
+            if (it.value().loginHelps) {
+                reason += harness() == Harness(it.key()) ? QStringLiteral(" Open logs in to it in the new pane, then starts omp.")
+                                                         : QStringLiteral(" Choose omp to log in to it in the new pane.");
+            }
         }
     }
     const HarnessCheck current = m_checks.value(int(harness()));
@@ -518,8 +525,9 @@ void NewPaneDialog::updateOk()
     m_harnessBox->setEnabled(!program && m_harnessBox->count() > 1);
     m_harnessReason->setVisible(!program && !m_harnessReason->text().isEmpty());
     const QString f = folder();
-    // A harness that cannot start, or whose check runs still, keeps Open off.
-    const bool startable = m_checks.value(int(harness())).works();
+    // A harness that cannot start, or whose check runs still, keeps Open off. omp that
+    // lacks the account's login opens: the pane logs in to it first.
+    const bool startable = m_checks.value(int(harness())).opens();
     m_buttons->button(QDialogButtonBox::Ok)->setEnabled(program || (!accountKey().isEmpty() && !f.isEmpty() && QDir(f).exists() && startable));
 }
 

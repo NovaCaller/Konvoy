@@ -26,8 +26,10 @@ public:
     // Opens a pane without the dialog (command line --open, restore). With a session id
     // the pane continues that chat. Without a harness it takes the first one that works
     // for the account, in the order of the account's Harness and [General] Harness.
+    // logIn (the dialog): an omp pane whose login omp lacks logs in to it at once; else
+    // it says so, and its Restart logs in.
     Pane *openPane(const QString &accountKey, const QString &folder, const QString &resumeSession = QString(),
-                   std::optional<Harness> harness = std::nullopt);
+                   std::optional<Harness> harness = std::nullopt, bool logIn = false);
     // Reopens the panes of the last run with their layout and continues their chats.
     void restoreSession();
 

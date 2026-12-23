@@ -87,6 +87,9 @@ void waitForVariables();
 // when omp is there) and the shell's variable()s, for running omp: omp is a bun script
 // and needs to find bun too, and reads its logins where the panes' omp does.
 QProcessEnvironment environment();
+// What omp is run with to log in to the provider whose logins Konvoy binds (Claude's):
+// login anthropic. omp's terminal counterpart of /login, which opens the browser.
+QStringList loginArguments();
 
 class Notifier : public QObject
 {
@@ -156,8 +159,13 @@ struct HarnessCheck {
     State state = State::Works;
     QString reason; // one line for the dialog and the pane's terminal, without emails
     QString detail; // more for a tooltip; may name the logins
+    // Refused only because omp lacks the account's login: logging in to it in omp
+    // mends that. Every other refusal stays until its cause is fixed by hand.
+    bool loginHelps = false;
 
     bool works() const { return state == State::Works; }
+    // Works, or would after that login: a pane opens, and its shell logs in first.
+    bool opens() const { return works() || loginHelps; }
 };
 
 namespace Harnesses
@@ -170,7 +178,8 @@ QList<Harness> offered(const Account &account);
 // The account's Harness, [General] Harness, then the other one.
 QList<Harness> order(const Config &config, const Account &account);
 // Claude Code works whenever it is offered: it logs in by itself. omp works when the
-// account's login can be named and omp keeps it. ompLogins: the check's result for
+// account's login can be named and omp keeps it; omp lacking it is the one refusal a
+// login mends (HarnessCheck::loginHelps). ompLogins: the check's result for
 // the account's OmpDir, null while there is none (omp then is pending). omp is
 // pending too while Konvoy does not know where it is: offered() and check() never
 // wait for the shell; a caller that must know calls Omp::installed() first.

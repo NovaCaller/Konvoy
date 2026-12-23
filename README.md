@@ -88,10 +88,9 @@ line, and one account is enough. If you use omp only, change the copied
 example first: as it is, its account runs `claude`, and Claude Code is offered
 for every account that is not omp-only, so its panes fail with
 `claude: command not found`. An account is omp-only when it has an `OmpLogin`
-and neither `ConfigDir` nor `Command`: drop those two lines and add the
-`OmpLogin` line from `konvoy --omp-logins`. Log in to omp once beforehand: run
-`omp` outside Konvoy and type `/login`; when the account sets `OmpDir`, run it
-as `PI_CODING_AGENT_DIR=<OmpDir> omp`.
+and neither `ConfigDir` nor `Command`: drop those two lines and add
+`OmpLogin=<your email>`. The first omp pane you open for it logs in to omp
+there; `konvoy --omp-logins` then prints the line with its organization.
 
 If you use Claude Code, last, Konvoy adds its hooks to the Claude Code settings
 of every account in your config. They tell Konvoy what each session is doing.
@@ -108,8 +107,12 @@ hooks out again.
 
 omp needs no hooks: Konvoy hands omp its own extension when it starts it. An
 omp session runs on its account's login only, the account's Claude Code login
-or else its `OmpLogin`, so log in to each account once in omp with `/login`.
-`konvoy --omp-logins` prints a ready `OmpLogin` line for each login omp has.
+or else its `OmpLogin`, and omp needs that login too. When omp lacks it, an
+omp pane opened from the new pane dialog logs in to it first: it runs
+`omp login anthropic` in the account's `OmpDir`, you sign in in the browser,
+and omp starts once it has that login. Other omp panes say what is missing,
+and their Restart button logs in. `konvoy --omp-logins` prints a ready
+`OmpLogin` line for each login omp has.
 
 The usage helper and the window send no requests of their own. The omp
 extension does: it starts the handoff compactions, which are model requests on

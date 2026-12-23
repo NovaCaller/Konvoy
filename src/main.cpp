@@ -67,7 +67,7 @@ int printOmpLogins(const Config &config)
             continue;
         }
         if (logins->logins.isEmpty()) {
-            out << "#   none yet; log in with /login in omp\n";
+            out << "#   none yet; an omp pane logs in to its account's login (the new pane dialog, or Restart)\n";
         }
         for (const Login &login : logins->logins) {
             QStringList users;
