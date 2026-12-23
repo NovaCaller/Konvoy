@@ -52,20 +52,29 @@ QString stripStatusGlyph(const QString &caption)
     return caption.trimmed().remove(glyph);
 }
 
+// omp's tui.titlePrefix (omp 19.4.3 on), optional, trimmed and joined with one space:
+// "🔵 π > label". The first π is the brand, so the prefix holds none. A title that
+// starts with one of Claude Code's status symbols is Claude's ("✳ π ≈ 3"), never a
+// prefixed one of omp's.
+QString ompTitlePrefix()
+{
+    return QStringLiteral("^(?:(?![\\x{25D0}\\x{25D1}\\x{2733}]\\s)[^\\x{03C0}]*[^\\s\\x{03C0}] )?");
+}
+
 // omp writes "π <separator> <label>": a spinner frame (or ":" when it does not animate)
 // while it works, ">" on the user's turn and "!" while it waits for the user. The label
-// is the session's title or the folder, and may be missing.
+// is the session's title or the folder, and may be missing. Its prefix may come first.
 const QRegularExpression &ompTitlePattern()
 {
-    static const QRegularExpression title(QStringLiteral("^\\x{03C0} (\\S)(?: +(.*))?$"));
+    static const QRegularExpression title(ompTitlePrefix() + QStringLiteral("\\x{03C0} (\\S)(?: +(.*))?$"));
     return title;
 }
 
 // With its tui.titleState setting off omp writes "π: <label>", or "π", which says
-// nothing about its state.
+// nothing about its state; its prefix may come first.
 const QRegularExpression &ompPlainTitlePattern()
 {
-    static const QRegularExpression title(QStringLiteral("^\\x{03C0}(?:: +(.*))?$"));
+    static const QRegularExpression title(ompTitlePrefix() + QStringLiteral("\\x{03C0}(?:: +(.*))?$"));
     return title;
 }
 
@@ -749,6 +758,11 @@ void Pane::setCaption(const QString &caption)
     QString symbol;
     QString title;
     if (isOmp()) {
+        // Text before π counts only while omp runs below the pane's shell: a shell title
+        // (a command line such as "cat π > notes") would match too.
+        if (!trimmed.startsWith(QChar(0x03C0)) && m_claudePid <= 0 && !claudeRunning()) {
+            return;
+        }
         const QRegularExpressionMatch match = ompTitlePattern().match(trimmed);
         if (!match.hasMatch()) {
             // The label only. Without the symbols the state comes from the extension's

@@ -307,7 +307,11 @@ after `!` means the dialog closed, answered or declined, so the keys that end
 a Claude dialog do not count in an omp pane. omp leaves the label out before
 the session has a title or folder; the pane keeps the title it had. With omp's
 `tui.titleState` setting off, the title is `π: label` with no state: the pane
-takes the label, and its state comes from the extension's events alone. A turn
+takes the label, and its state comes from the extension's events alone. omp's
+`tui.titlePrefix` (omp 19.4.3 on) puts its text and a space before either form
+(`🔵 π > label`); the first `π` is the brand. Such a title counts only while omp
+runs in the pane, and never one that starts with Claude Code's `◐`, `◑` or `✳`,
+so a shell's or Claude's title with a `π` in it is not taken for omp's. A turn
 ended with Esc still ends with `agent_end`, so it counts as ended like any other.
 A restart
 and a restore run `OmpCommand --extension <path> --resume <session id>`, with
