@@ -71,8 +71,9 @@ the background and one is still at work.*
 
 ## Install
 
-Konvoy needs Claude Code or omp, KDE Frameworks 6 with Konsole, CMake and extra
-cmake modules to build, and bash and Python 3 for its helpers.
+Konvoy needs Claude Code or omp (19.0.0 or newer), KDE Frameworks 6 with
+Konsole, CMake and extra cmake modules to build, and bash and Python 3 for its
+helpers.
 
 ```sh
 git clone https://github.com/Tobias2909/Konvoy.git

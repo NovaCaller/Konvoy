@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
 
@@ -31,6 +32,22 @@ constexpr int checkTimeoutMs = 15000;
 QString lower(const QString &text)
 {
     return text.trimmed().toLower();
+}
+
+// What omp's error output says went wrong, in one short line for the pane and the
+// dialog: the line that names the error, which source lines and a stack may surround,
+// else the last one. Without emails, which an error may name.
+QString shortError(const QString &output)
+{
+    static const QRegularExpression escapes(QStringLiteral("\\x{1B}\\[[0-9;]*[A-Za-z]|[^\\P{C}\\n]"));
+    static const QRegularExpression named(QStringLiteral("^(?:\\w*error|E[A-Z]+):.*$"), QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression email(QStringLiteral("[^\\s\"'<>()=:|]+@[^\\s\"'<>()|]+"));
+    constexpr qsizetype most = 120;
+    const QString text = QString(output).remove(escapes).trimmed();
+    const QRegularExpressionMatch match = named.match(text);
+    QString line = (match.hasMatch() ? match.captured() : text.section(QLatin1Char('\n'), -1)).trimmed();
+    line.replace(email, QStringLiteral("…"));
+    return line.size() > most ? line.left(most - 1) + QStringLiteral("…") : line;
 }
 
 // "email:<email>|org:<id>" or the same without "email:", as omp's identity key and an
@@ -586,12 +603,18 @@ void OmpLoginCheck::take(const QString &ompDir, QProcess *process)
     OmpLogins out;
     out.at = QDateTime::currentMSecsSinceEpoch();
     const QJsonObject doc = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+    const QString err = QString::fromLocal8Bit(process->readAllStandardError());
     if (process->error() == QProcess::FailedToStart) {
         out.error = QStringLiteral("omp could not be started: %1").arg(process->errorString());
-    } else if (process->exitStatus() != QProcess::NormalExit || process->exitCode() != 0 || !doc.value(QLatin1String("accounts")).isArray()) {
-        const QString err = QString::fromLocal8Bit(process->readAllStandardError()).trimmed().section(QLatin1Char('\n'), -1);
-        out.error = process->exitStatus() != QProcess::NormalExit ? QStringLiteral("omp usage accounts did not finish")
-                                                                  : QStringLiteral("omp usage accounts failed: %1").arg(err.isEmpty() ? QStringLiteral("no list") : err);
+    } else if (process->exitStatus() != QProcess::NormalExit) {
+        out.error = QStringLiteral("omp usage accounts did not finish");
+    } else if (process->exitCode() != 0 && !err.contains(QLatin1String("usage --help"))) {
+        const QString said = shortError(err);
+        out.error = said.isEmpty() ? QStringLiteral("omp usage accounts ended with exit code %1").arg(process->exitCode()) : said;
+    } else if (process->exitCode() != 0 || !doc.value(QLatin1String("accounts")).isArray()) {
+        // It ran but does not know the command, and then points to its help, or lists
+        // something else: an older omp, which lacks what the extension needs too.
+        out.error = QStringLiteral("omp gave no list of them. Konvoy needs omp 19.0.0 or newer.");
     } else {
         out.ok = true;
         for (const QJsonValue &value : doc.value(QLatin1String("accounts")).toArray()) {
@@ -701,7 +724,7 @@ HarnessCheck check(const Account &account, Harness harness, const OmpLogins *omp
     }
     const QString where = Config::collapseHome(account.ompDir);
     if (!ompLogins->ok) {
-        return refuse(QStringLiteral("omp's logins could not be read."), QStringLiteral("%1 (%2)").arg(ompLogins->error, where));
+        return refuse(QStringLiteral("omp's logins could not be read: %1").arg(ompLogins->error), QStringLiteral("omp usage accounts --json, for %1.").arg(where));
     }
     const QList<Login> found = Logins::matching(*wanted, ompLogins->logins);
     const QString source = claude ? QStringLiteral("the Claude login of %1").arg(account.name) : QStringLiteral("OmpLogin");

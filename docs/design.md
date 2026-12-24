@@ -93,6 +93,12 @@ Claude Code stays the primary one: the factory default, listed first.
   `PI_PROFILE` at start, since an omp profile would move omp to another store,
   and a pane's command empties them again, and sets `PI_CODING_AGENT_DIR` to
   `OmpDir` again, after the shell's start files.
+* **Which omp.** 19.0.0 or newer: the first with the background handoff
+  (`compact` in `handoff` mode) the extension uses. An omp too old for `omp
+  usage accounts` (it points to its help instead, or gives no list) is
+  refused with that version in the reason; one in between is not detected.
+  When the login check fails otherwise, the reason is omp's own error, cut to
+  one short line and without emails.
 
 | | Claude Code | omp |
 |---|---|---|
