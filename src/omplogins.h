@@ -90,6 +90,9 @@ QProcessEnvironment environment();
 // What omp is run with to log in to the provider whose logins Konvoy binds (Claude's):
 // login anthropic. omp's terminal counterpart of /login, which opens the browser.
 QStringList loginArguments();
+// Konvoy's extension for omp, which every omp pane runs with: it alone keeps the
+// session on the account's login.
+QString extension();
 
 class Notifier : public QObject
 {

@@ -469,6 +469,11 @@ QStringList loginArguments()
 {
     return {QStringLiteral("login"), provider};
 }
+
+QString extension()
+{
+    return QStringLiteral(KONVOY_LIBEXECDIR "/konvoy-omp.ts");
+}
 }
 
 // ---------------------------------------------------------------- OmpLoginCheck
@@ -671,6 +676,10 @@ HarnessCheck check(const Account &account, Harness harness, const OmpLogins *omp
     if (!Omp::installed()) {
         return refuse(QStringLiteral("omp not found."),
                       QStringLiteral("Konvoy looks for omp in the PATH of your shell, %1, as the panes run it.").arg(Config::collapseHome(shellPath().shell)));
+    }
+    if (!QFileInfo(Omp::extension()).isReadable()) {
+        return refuse(QStringLiteral("Konvoy's omp extension cannot be read: %1.").arg(Config::collapseHome(Omp::extension())),
+                      QStringLiteral("Without it omp could use any of its logins. Installing Konvoy puts it there."));
     }
     const std::optional<Login> claude = Logins::claude(account);
     std::optional<Login> wanted = claude;

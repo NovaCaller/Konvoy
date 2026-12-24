@@ -555,6 +555,7 @@ export default function konvoy(pi: ExtensionAPI): void {
 			}
 		} catch (error) {
 			pi.logger.warn("Konvoy: binding the session to its login failed", { error: String(error) });
+			warnOnce(ctx, "unbound", `omp could not be bound to the login of ${accountName}, so it may use any of its Claude logins. omp's log says why.`);
 		}
 	};
 	// omp sends some requests under a provider session id of their own, which no event

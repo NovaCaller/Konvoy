@@ -181,6 +181,14 @@ private:
     void recompute();
     void checkAnswered();
     void checkBackground();
+    // Forgets the last omp's extension and takes its notice away: at a start, a session
+    // start and the end of omp.
+    void awaitExtension();
+    // omp's title shows: its extension's SessionStart follows, or checkExtension() says
+    // in the pane that omp runs without it.
+    void expectExtension();
+    void checkExtension();
+    void showNotice(bool shown);
 
     const Config *m_config;
     QString m_id;
@@ -195,6 +203,7 @@ private:
 
     PaneHeader *m_header = nullptr;
     QLabel *m_waiting = nullptr; // in the terminal's place until the pane starts
+    QLabel *m_notice = nullptr;  // above the terminal while omp runs without the extension
     QWidget *m_dropOverlay = nullptr;
     QPointer<KParts::ReadOnlyPart> m_part;
     TerminalInterface *m_terminal = nullptr;
@@ -233,5 +242,7 @@ private:
     QStringList m_backgroundTasks;
     qint64 m_pausedUntil = 0;    // omp's extension: the end of a wait before a retry
     int m_quietChecks = 0;       // checks in a row without a background shell
+    bool m_extensionSeen = false; // this omp's extension has sent its SessionStart
+    QTimer *m_extensionWait = nullptr; // runs from omp's first title until then
     bool m_programSeen = false;  // a program pane's program has run
 };

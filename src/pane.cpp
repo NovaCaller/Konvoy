@@ -44,6 +44,9 @@ constexpr int headerHeight = 28;
 // How long the check after omp's login waits for the pane's shell: the fresh shell's
 // start files may still run their programs.
 constexpr qint64 shellFreeWaitMs = 10000;
+// How long omp's title may show before Konvoy's extension sends its SessionStart. omp
+// sets the title once it has loaded its extensions, and starts the session right after.
+constexpr int extensionWaitMs = 15000;
 
 // Claude Code puts a status glyph in front of its terminal title ("◐ Fix the banner").
 QString stripStatusGlyph(const QString &caption)
@@ -423,6 +426,25 @@ Pane::Pane(const Config *config, const Account &account, Harness harness, const 
         Q_EMIT minimizeRequested(this);
     });
 
+    if (isOmp()) {
+        m_notice = new QLabel(QStringLiteral("Konvoy's omp extension is not running in this omp, so it may use any of omp's logins. "
+                                             "End omp and press Restart; if this stays, omp says at its start why the extension failed."),
+                              this);
+        m_notice->setWordWrap(true);
+        m_notice->setMargin(6);
+        m_notice->setAutoFillBackground(true);
+        QPalette colors = m_notice->palette();
+        colors.setColor(QPalette::Window, Theme::stateColor(PaneState::Exited));
+        colors.setColor(QPalette::WindowText, Qt::white);
+        m_notice->setPalette(colors);
+        m_notice->hide();
+        layout->addWidget(m_notice);
+        m_extensionWait = new QTimer(this);
+        m_extensionWait->setSingleShot(true);
+        m_extensionWait->setInterval(extensionWaitMs);
+        connect(m_extensionWait, &QTimer::timeout, this, &Pane::checkExtension);
+    }
+
     // The terminal comes when the pane starts (see createTerminal). An omp pane waits
     // for omp's logins first, about half a second, and says so meanwhile.
     m_waiting = new QLabel(QStringLiteral("Checking omp's logins…"), this);
@@ -499,7 +521,7 @@ QString Pane::launchCommand(const QString &resumeSession, bool *resumes) const
     }
     if (isOmp()) {
         // omp runs no Claude Code hooks; Konvoy's extension writes the same events.
-        command += QStringLiteral(" --extension ") + shellQuote(QStringLiteral(KONVOY_LIBEXECDIR "/konvoy-omp.ts"));
+        command += QStringLiteral(" --extension ") + shellQuote(Omp::extension());
         // omp moves a session started in the home folder to a temp folder unless told.
         if (QDir(m_folder) == QDir::home()) {
             command += QStringLiteral(" --allow-home");
@@ -677,6 +699,7 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
     }
     m_launched = true;
     m_refused = refused;
+    awaitExtension();
     adoptSession();
     if (refused) {
         m_exited = true;
@@ -788,6 +811,7 @@ void Pane::setCaption(const QString &caption)
             // are off.
             const QRegularExpressionMatch plain = ompPlainTitlePattern().match(trimmed);
             if (plain.hasMatch()) {
+                expectExtension();
                 m_titleSeen = false;
                 takeTitle(plain.captured(1).trimmed());
                 if (m_animating) {
@@ -797,6 +821,7 @@ void Pane::setCaption(const QString &caption)
             }
             return;
         }
+        expectExtension();
         symbol = match.captured(1);
         title = match.captured(2).trimmed();
     } else {
@@ -973,6 +998,8 @@ void Pane::applyEvent(const QStringList &fields)
         m_pausedUntil = 0; // the wait is over, or the run it held up is
     }
     if (event == QLatin1String("SessionStart")) {
+        awaitExtension();
+        m_extensionSeen = isOmp();
         m_exited = false;
         m_hookState = PaneState::Idle;
         m_backgroundTasks.clear();
@@ -1019,6 +1046,7 @@ void Pane::applyEvent(const QStringList &fields)
         }
     } else if (event == QLatin1String("SessionEnd")) {
         m_exited = true;
+        awaitExtension(); // of an omp typed by hand next, which may run without it
     }
     if (ok) {
         m_lastEventAt = qMax(m_lastEventAt, at);
@@ -1228,6 +1256,7 @@ void Pane::restartWith(const HarnessCheck &check, bool logIn, bool shellFree, co
     m_refused = !check.works();
     m_loggingIn = login;
     m_loginsBefore = check.logins;
+    awaitExtension();
     m_terminal->sendInput(command + QLatin1Char('\n'));
     if (window()->focusWidget() == focus) {
         focusTerminal();
@@ -1324,7 +1353,8 @@ QString Pane::shownTitle() const
     if (!isOmp()) {
         return m_title;
     }
-    return m_title.isEmpty() ? QStringLiteral("omp") : QStringLiteral("omp · ") + m_title;
+    const QString omp = m_notice->isHidden() ? QStringLiteral("omp") : QStringLiteral("omp without its login binding");
+    return m_title.isEmpty() ? omp : omp + QStringLiteral(" · ") + m_title;
 }
 
 QString Pane::place() const
@@ -1356,7 +1386,8 @@ void Pane::watchClaude()
         }
         m_claudePid = 0;
     }
-    const bool hadClaude = m_titleSeen || m_hookState != PaneState::Starting;
+    // omp without titles and without the extension shows by the notice alone.
+    const bool hadClaude = m_titleSeen || m_hookState != PaneState::Starting || (isOmp() && !m_notice->isHidden());
     QHash<qint64, QString> names;
     const QList<qint64> pids = descendants(m_terminal->terminalProcessId(), &names);
     for (qint64 pid : pids) {
@@ -1366,6 +1397,10 @@ void Pane::watchClaude()
         m_claudePid = pid;
         if (m_exited) {
             m_exited = false;
+            // A late title of the omp before it may have started the wait already.
+            if (isOmp() && m_extensionWait->isActive()) {
+                m_extensionWait->start();
+            }
             recompute();
         }
         // A new claude may run under another account (/switch). omp has no config dir
@@ -1378,11 +1413,12 @@ void Pane::watchClaude()
         }
         return;
     }
-    // Claude is gone without a SessionEnd (a crash, a kill): the pane shows it, and its
-    // pause goes as at a SessionEnd.
+    // Claude is gone without a SessionEnd (a crash, a kill, an omp without Konvoy's
+    // extension): the pane shows it, and its pause goes as at a SessionEnd.
     if (hadClaude && !m_exited) {
         m_exited = true;
         m_pausedUntil = 0;
+        awaitExtension();
         recompute();
     }
 }
@@ -1404,6 +1440,46 @@ void Pane::watchProgram()
         m_animating = false;
         recompute();
     }
+}
+
+void Pane::awaitExtension()
+{
+    if (!isOmp()) {
+        return;
+    }
+    m_extensionSeen = false;
+    m_extensionWait->stop();
+    showNotice(false);
+}
+
+void Pane::expectExtension()
+{
+    if (!m_extensionSeen && m_notice->isHidden() && !m_extensionWait->isActive()) {
+        m_extensionWait->start();
+    }
+}
+
+void Pane::checkExtension()
+{
+    if (m_extensionSeen || m_exited || m_loggingIn || !claudeRunning()) {
+        return;
+    }
+    // Another extension's dialog holds up the session's start until it is answered.
+    if (Theme::needsYou(m_hookState)) {
+        m_extensionWait->start();
+        return;
+    }
+    showNotice(true);
+}
+
+void Pane::showNotice(bool shown)
+{
+    if (shown == !m_notice->isHidden()) {
+        return;
+    }
+    m_notice->setVisible(shown);
+    m_header->update(); // the title carries it too, see shownTitle()
+    Q_EMIT changed(this);
 }
 
 void Pane::checkBackground()

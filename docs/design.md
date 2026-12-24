@@ -129,12 +129,12 @@ and the accounts bound to it, for each `OmpDir` the accounts use.
 Konvoy refuses omp for an account when no login can be named, when omp does
 not keep it, when an `OmpLogin` email has several organizations in omp and
 names none, when the account's Claude login matches several of omp's logins,
-when omp is not installed (once Konvoy knows where omp is), and for a restored omp pane
-when omp was uninstalled. In
-the dialog a refused entry is greyed with the reason below the drop-down, and
-Open stays off when it is the account's only harness. A restored pane, one
-from `--open` and a restart do not start omp: the pane's shell prints the
-reason and the pane shows exited.
+when omp is not installed (once Konvoy knows where omp is), and when Konvoy's
+extension cannot be read, as omp would start without it and use any of its
+logins. In the dialog a refused entry is greyed with the reason below the
+drop-down, and Open stays off when it is the account's only harness. A
+restored pane, one from `--open` and a restart do not start omp: the pane's
+shell prints the reason and the pane shows exited.
 
 Only omp lacking the login is mended by logging in, so only that refusal
 offers it; every other one stays as it is. In the dialog such an omp entry
@@ -274,7 +274,9 @@ snapshot: the same key `omp usage accounts` lists and `sessions.restrict`
 matches (a login stored before omp kept organizations has the email alone).
 Should none or several match after all, or the lookup fail, it restricts the
 session to no Claude login, says so once, and looks again at the session's
-next run or request, so a `/login` in the pane takes effect at once. Requests
+next run or request, so a `/login` in the pane takes effect at once. When omp
+refuses the restriction itself, omp may use any login, and the extension says
+that once too. Requests
 that omp sends under a provider session id of their own are restricted at
 their first request, which names that id: those of side agents (its
 advisor), and the main chat's first after a `/clear` or `/fresh`, which give
@@ -322,10 +324,21 @@ takes the label, and its state comes from the extension's events alone. omp's
 runs in the pane, and never one that starts with Claude Code's `◐`, `◑` or `✳`,
 so a shell's or Claude's title with a `π` in it is not taken for omp's. A turn
 ended with Esc still ends with `agent_end`, so it counts as ended like any other.
-A restart
-and a restore run `OmpCommand --extension <path> --resume <session id>`, with
-`--allow-home` in the home folder, which omp would otherwise swap for a temp
-folder.
+
+omp also goes on when it cannot load the extension, and then uses any of its
+logins. It sets its title once its extensions are loaded and starts the
+session right after, so an omp title for 15 s without a `SessionStart` from
+the extension means it does not run: the pane says so above the terminal, and
+its title says `omp without its login binding`. A dialog of another extension
+holds up that start, so the time counts anew while omp shows `!`. omp is not
+stopped. A `SessionStart` that comes after all takes the notice away, and so
+does the end of omp. Each omp in the pane counts by itself, also one typed by
+hand after the pane's own has ended, which runs without the extension unless
+the user adds it. Without titles there is no notice.
+
+A restart and a restore run `OmpCommand --extension <path> --resume <session
+id>`, with `--allow-home` in the home folder, which omp would otherwise swap
+for a temp folder.
 
 omp writes a session file only once the chat has its first answer, and
 `omp --resume` cannot find a chat before that. So the extension sends the
