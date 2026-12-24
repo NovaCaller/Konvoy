@@ -770,11 +770,12 @@ void MainWindow::restoreSession()
         // A pane saved before there was a choice of harness ran Claude Code. An omp pane
         // stays one also while omp is not found (a slow shell, an update): it says so
         // and keeps its chat for a restart. A Claude Code pane of an account that runs
-        // omp only by now is left to openPane to choose, as for --open, without its
-        // chat, which belongs to Claude Code.
+        // omp only by now becomes an omp pane, without its chat, which belongs to Claude
+        // Code. The harness is always named here: openPane waits for the shell and omp
+        // when it has to choose one.
         const Harness saved = Harnesses::fromKey(g.readEntry("Harness", QStringLiteral("claude"))).value_or(Harness::Claude);
         const bool keep = !account->program && (saved == Harness::Omp || Harnesses::offered(*account, saved));
-        Pane *pane = openPane(key, folder, keep ? g.readEntry("Session", QString()) : QString(), keep ? std::optional(saved) : std::nullopt);
+        Pane *pane = openPane(key, folder, keep ? g.readEntry("Session", QString()) : QString(), keep ? saved : account->program ? Harness::Claude : Harness::Omp);
         if (pane && g.readEntry("Minimized", false)) {
             m_grid->setMinimized(pane, true);
         }

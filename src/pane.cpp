@@ -448,7 +448,8 @@ Pane::Pane(const Config *config, const Account &account, Harness harness, const 
     }
 
     // The terminal comes when the pane starts (see createTerminal). An omp pane waits
-    // for omp's logins first, about half a second, and says so meanwhile.
+    // for omp's logins first, about half a second, and before that for the shell to say
+    // where omp is, if it has not yet; it says so meanwhile (see checkHarness).
     m_waiting = new QLabel(QStringLiteral("Checking omp's logins…"), this);
     m_waiting->setAlignment(Qt::AlignCenter);
     m_waiting->setForegroundRole(QPalette::PlaceholderText);
@@ -549,9 +550,24 @@ QString Pane::launchCommand(const QString &resumeSession, bool *resumes) const
 
 void Pane::checkHarness(qint64 maxAgeMs, const std::function<void(const HarnessCheck &)> &next)
 {
-    // Only omp needs its logins read; everything else is known at once. Omp::installed()
-    // waits for the shell's first answer if need be, so no check below finds omp pending
-    // for want of its place (Harnesses::check), only for want of its logins.
+    // Where omp is may only come with the shell's first answer, which takes as long as
+    // its start files do, so the pane waits for it and not the window. It comes also
+    // when the shell fails, or is given up after its time; omp may be found by then or
+    // not, but its place is known, so no check below waits for the shell or finds omp
+    // pending for want of its place (Harnesses::check), only for want of its logins.
+    if (isOmp()) {
+        Omp::prefetch(m_config->shell()); // does nothing once the shell is asked
+    }
+    if (isOmp() && !Omp::known()) {
+        m_waiting->setText(QStringLiteral("Looking for omp…"));
+        const auto recheck = [this, maxAgeMs, next] {
+            m_waiting->setText(QStringLiteral("Checking omp's logins…"));
+            checkHarness(maxAgeMs, next);
+        };
+        connect(Omp::Notifier::instance(), &Omp::Notifier::shellAnswered, this, recheck, Qt::SingleShotConnection);
+        return;
+    }
+    // Only omp needs its logins read; everything else is known at once.
     OmpLoginCheck *check = OmpLoginCheck::instance();
     if (!isOmp() || !Harnesses::offered(m_account, Harness::Omp) || !Omp::installed()) {
         next(Harnesses::check(m_account, m_harness, nullptr));
@@ -574,7 +590,8 @@ void Pane::checkHarness(qint64 maxAgeMs, const std::function<void(const HarnessC
 
 void Pane::start(const QString &shell, const QString &resumeSession)
 {
-    // Kept while omp's logins are read, so a save meanwhile keeps the chat.
+    // Kept while the pane waits for omp's place and logins, so a save meanwhile keeps
+    // the chat.
     m_sessionId = resumeSession;
     // Panes restored together share one read, and a pane from the dialog takes the
     // dialog's.
@@ -1210,11 +1227,7 @@ void Pane::restart(bool logIn)
     // An omp that was not found is looked for again, in the shell's PATH read anew;
     // its answer is waited for here, not by the window.
     if (isOmp() && Omp::lookAgain(true)) {
-        auto connection = std::make_shared<QMetaObject::Connection>();
-        *connection = connect(Omp::Notifier::instance(), &Omp::Notifier::shellAnswered, this, [connection, recheck] {
-            QObject::disconnect(*connection);
-            recheck();
-        });
+        connect(Omp::Notifier::instance(), &Omp::Notifier::shellAnswered, this, recheck, Qt::SingleShotConnection);
         return;
     }
     recheck();
@@ -1348,7 +1361,7 @@ void Pane::focusTerminal()
         m_part->widget()->setFocus(Qt::OtherFocusReason);
         return;
     }
-    // No terminal yet: an omp pane waits for omp's logins. The pane takes the keys
+    // No terminal yet: an omp pane waits for omp's place or logins. The pane takes the keys
     // itself, so it counts as the one typed into (MainWindow::updateSelection) and what
     // is typed meanwhile does not land in the pane that had them; launch() hands them
     // to the terminal.

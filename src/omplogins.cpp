@@ -27,6 +27,7 @@ const QStringList shellVariables{QStringLiteral("XDG_DATA_HOME"),
                                  QStringLiteral("TMP"),
                                  QStringLiteral("TEMP")};
 constexpr int shellTimeoutMs = 5000;
+constexpr int shellKillTimeoutMs = 500; // for one killed after that to end
 constexpr int checkTimeoutMs = 15000;
 
 QString lower(const QString &text)
@@ -178,7 +179,6 @@ void takeShell(QProcess *process)
     s.process = nullptr;
     s.answered = true;
     const QString out = QString::fromLocal8Bit(process->readAllStandardOutput());
-    process->deleteLater();
     const std::optional<QString> pathValue = markedValue(out, QStringLiteral("PATH"));
     for (const QString &name : shellVariables) {
         if (const std::optional<QString> value = markedValue(out, name)) {
@@ -219,13 +219,19 @@ void startShell(bool variablesOnly = false)
     if (s.shell.isEmpty()) {
         s.shell = qEnvironmentVariable("SHELL", QStringLiteral("/bin/sh"));
     }
-    // The handlers run in the Notifier's context. At quit the application deletes its
-    // children, and a shell still running reports finished from its destructor: once
-    // the Notifier is gone, that no longer reaches takeShell(). Made here, before the
-    // process, it is never created anew while the application is torn down.
+    // Deleting a QProcess waits for the shell to end, and one hung in a start file, on a
+    // dead mount for one, may not end even when killed. So it has no parent and goes by
+    // itself once the shell has ended, also long after it was given up. One that still
+    // runs when Konvoy quits is only killed, as the Notifier goes with the application.
     Omp::Notifier *notifier = Omp::Notifier::instance();
-    auto *process = new QProcess(QCoreApplication::instance());
+    auto *process = new QProcess;
     s.process = process;
+    QObject::connect(process, &QProcess::stateChanged, process, [process](QProcess::ProcessState state) {
+        if (state == QProcess::NotRunning) {
+            process->deleteLater();
+        }
+    });
+    QObject::connect(notifier, &QObject::destroyed, process, &QProcess::kill);
     process->setProgram(s.shell);
     // As the panes start it: interactive, so it reads the files that set PATH. omp sees
     // only the variables the shell exports, which printenv prints (nothing when unset).
@@ -250,9 +256,12 @@ void startShell(bool variablesOnly = false)
             takeShell(process);
         }
     });
-    // A shell that does not answer in time is given up.
+    // A shell that does not answer in time is given up, whether the kill ends it or not.
     QTimer::singleShot(shellTimeoutMs, process, [process] {
         process->kill();
+        QTimer::singleShot(shellKillTimeoutMs, process, [process] {
+            takeShell(process);
+        });
     });
     process->start();
 }
@@ -278,7 +287,7 @@ void waitForShell()
     if (QProcess *process = shellPath().process) {
         if (!process->waitForFinished(shellTimeoutMs)) {
             process->kill();
-            process->waitForFinished(500);
+            process->waitForFinished(shellKillTimeoutMs);
         }
         takeShell(process); // when it has not ended even so
     }

@@ -62,9 +62,9 @@ An account runs two harnesses, Claude Code and omp, or omp only. The new pane
 dialog picks one for each pane. The pane keeps its harness for its whole life,
 through a restart and a restore: a restored omp pane stays one also while omp
 is not found, says so and keeps its chat for Restart. Only a restored Claude
-Code pane of an account that has become omp-only comes back with the harness
-picked as for `--open`, and without its chat, which belongs to Claude Code.
-Claude Code stays the primary one: the factory default, listed first.
+Code pane of an account that has become omp-only comes back as an omp pane,
+and without its chat, which belongs to Claude Code. Claude Code stays the
+primary one: the factory default, listed first.
 
 * **What an account offers.** Claude Code, unless the account has an
   `OmpLogin` and neither `ConfigDir` nor `Command`: such an account runs omp
@@ -183,8 +183,13 @@ starts omp in a fresh interactive shell too (`exec $SHELL -i -c ...`), which
 reads the PATH its start files set now. Restart's lookup does not make it
 wait. The dialog and `--open` look in the PATH found before. The dialog never
 waits for the shell: until it has answered, an omp choice shows as pending
-("Looking for omp…", Open off) and fills in when it answers. `--open` waits up
-to about 5 s for that answer, and up to 15 s for omp's login check (see "Logins").
+("Looking for omp…", Open off) and fills in when it answers. Nor does a
+restore: the window comes up at once and Claude Code panes start. An omp pane
+shows starting, with "Looking for omp…" in the terminal's place, until the
+shell has answered, failed or been given up; then it is checked and started
+like any other, or says that omp was not found. A save meanwhile keeps its
+harness and chat. Only `--open` waits before the window shows, up to about
+5 s for that answer, and up to 15 s for omp's login check (see "Logins").
 
 The check runs `PI_CODING_AGENT_DIR=<OmpDir> omp usage accounts --json` with the shell's PATH, `XDG_DATA_HOME` and `PI_CONFIG_DIR`, which
 lists omp's logins (`{"accounts": [{"provider", "identityKey", "orgName"}]}`)

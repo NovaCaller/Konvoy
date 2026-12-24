@@ -53,11 +53,13 @@ namespace Omp
 {
 // The PATH of the user's interactive shell, which the panes run in. Konvoy's own PATH
 // often lacks the folder omp is installed in, ~/.bun/bin set in ~/.zshrc for one.
-// prefetch() asks the shell in the background. Until its first answer, a call that
-// needs it waits for it, up to five seconds; later lookups never wait. omp in Konvoy's
-// own PATH is found there at once, and the shell is asked for its variable()s only,
-// in the background: only omp's login check waits for them, and Notifier's
-// shellAnswered() follows.
+// prefetch() asks the shell in the background, unless it has or is being asked, and
+// Notifier's shellAnswered() follows. Until this first answer, executable(),
+// installed() and environment() wait for it, up to five seconds, which only --open and
+// --omp-logins may do; the panes and the dialog ask known() and wait for the signal
+// instead. Later lookups never wait. omp in Konvoy's own PATH is found there at once,
+// and the shell is asked for its variable()s only: only omp's login check waits for
+// them.
 void prefetch(const QString &shell);
 // Whether the PATH and omp are known, so executable() and installed() answer at once.
 // False while the shell is asked for the first time for omp not in Konvoy's own PATH.
@@ -188,7 +190,8 @@ QList<Harness> order(const Config &config, const Account &account);
 // login mends (HarnessCheck::loginHelps). ompLogins: the check's result for
 // the account's OmpDir, null while there is none (omp then is pending). omp is
 // pending too while Konvoy does not know where it is: offered() and check() never
-// wait for the shell; a caller that must know calls Omp::installed() first.
+// wait for the shell; a caller that must know waits for Notifier's shellAnswered(), as
+// a pane does, or in OmpLoginCheck::wait().
 HarnessCheck check(const Account &account, Harness harness, const OmpLogins *ompLogins);
 // What came of a login in omp that left loginHelps set, in two lines for the pane's
 // terminal: another login came in, the login did not finish, or omp's list does not

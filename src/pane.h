@@ -142,8 +142,9 @@ private:
     // Starts the pane's shell with the command; for a refused harness with the reason
     // printed in its place, and the pane shows exited.
     void launch(const QString &shell, const QString &resumeSession, const HarnessCheck &check);
-    // The check of the pane's harness for its account: at once, or once omp's logins are
-    // read, when the last read is older than maxAgeMs.
+    // The check of the pane's harness for its account: at once, or for omp once the shell
+    // has told where it is (at Konvoy's start) and omp's logins are read, when the last
+    // read is older than maxAgeMs. Never waits: next comes later then.
     void checkHarness(qint64 maxAgeMs, const std::function<void(const HarnessCheck &)> &next);
     // What the pane's shell runs: the account's command for the harness, with omp's
     // extension and the chat to continue. resumes: whether it continues that chat.
