@@ -41,7 +41,7 @@ QString lower(const QString &text)
 QString shortError(const QString &output)
 {
     static const QRegularExpression escapes(QStringLiteral("\\x{1B}\\[[0-9;]*[A-Za-z]|[^\\P{C}\\n]"));
-    static const QRegularExpression named(QStringLiteral("^(?:\\w*error|E[A-Z]+):.*$"), QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression named(QStringLiteral("^(?:\\w*(?i:error)|E[A-Z]+):.*$"), QRegularExpression::MultilineOption);
     static const QRegularExpression email(QStringLiteral("[^\\s\"'<>()=:|]+@[^\\s\"'<>()|]+"));
     constexpr qsizetype most = 120;
     const QString text = QString(output).remove(escapes).trimmed();
