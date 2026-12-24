@@ -32,7 +32,8 @@ QList<Chat> recentOmp(const QStringList &ompDirs, const QString &folder, int max
 // "--srv-x--".
 QString ompSessionFolderName(const QString &folder);
 
-// Whether omp keeps a session with this id for the folder, so that omp --resume finds it.
+// Whether omp keeps a session with this id, so that omp --resume finds it: in the
+// folder's own project first, else in any other, as omp looks for it.
 bool ompSessionExists(const QString &ompDir, const QString &folder, const QString &id);
 
 // "5 min ago", "3 h ago", "yesterday", "12 Oct"

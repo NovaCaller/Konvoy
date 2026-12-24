@@ -345,7 +345,11 @@ omp writes a session file only once the chat has its first answer, and
 session id only once the file exists (every event carries it from then on),
 and a `SessionStart` without one clears the pane's id: a new chat (`/new`)
 has nothing to continue yet. A restart or restore continues an omp chat only
-when its file is in `OmpDir/sessions`, and otherwise starts omp fresh.
+when its file is in `OmpDir/sessions`, and otherwise starts omp fresh. It
+looks in the pane folder's project first, then in the other projects, as omp
+does: `/move`, `/wt` or `/resume` can take a chat to another one. omp then
+works in that chat's folder; when that folder is gone, it asks first whether
+to move the chat into the pane's.
 
 ## Programs
 

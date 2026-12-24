@@ -249,8 +249,22 @@ static QString ompSessionsRoot(const QString &ompDir)
 
 bool ompSessionExists(const QString &ompDir, const QString &folder, const QString &id)
 {
-    const QDir dir(ompSessionsRoot(ompDir) + QLatin1Char('/') + ompSessionFolderName(folder));
-    return !dir.entryList({QStringLiteral("*_") + id + QStringLiteral(".jsonl")}, QDir::Files).isEmpty();
+    // The id goes into a name filter: any other text could match as a wildcard.
+    if (!sessionIdPattern().match(id).hasMatch()) {
+        return false;
+    }
+    const QDir root(ompSessionsRoot(ompDir));
+    const QStringList filter{QStringLiteral("*_") + id + QStringLiteral(".jsonl")};
+    const auto has = [&root, &filter](const QString &name) {
+        return !QDir(root.filePath(name)).entryList(filter, QDir::Files).isEmpty();
+    };
+    if (has(ompSessionFolderName(folder))) {
+        return true;
+    }
+    // omp's /move, /wt and /resume take a chat to another project. Like omp, only the
+    // project folders themselves, without links: a session's subagents lie deeper.
+    const QStringList projects = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+    return std::any_of(projects.cbegin(), projects.cend(), has);
 }
 
 QList<Chat> recentOmp(const QStringList &ompDirs, const QString &folder, int max)
