@@ -60,10 +60,11 @@ list, so giving one entry a colour leaves the others' as they were.
 
 An account runs two harnesses, Claude Code and omp, or omp only. The new pane
 dialog picks one for each pane. The pane keeps its harness for its whole life,
-through a restart and a restore. Only a restored Claude Code pane of an account
-that has become omp-only comes back with the harness picked as for `--open`,
-and without its chat, which belongs to Claude Code. Claude Code stays the
-primary one: the factory default, listed first.
+through a restart and a restore: a restored omp pane stays one also while omp
+is not found, says so and keeps its chat for Restart. Only a restored Claude
+Code pane of an account that has become omp-only comes back with the harness
+picked as for `--open`, and without its chat, which belongs to Claude Code.
+Claude Code stays the primary one: the factory default, listed first.
 
 * **What an account offers.** Claude Code, unless the account has an
   `OmpLogin` and neither `ConfigDir` nor `Command`: such an account runs omp
