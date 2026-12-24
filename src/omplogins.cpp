@@ -11,6 +11,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 
+#include <algorithm>
 #include <unistd.h>
 #include <utility>
 
@@ -57,6 +58,14 @@ std::optional<Login> parseKey(const QString &text)
         }
     }
     return login;
+}
+
+// The login's email with its organization, to tell it from one of the same email in
+// another: by name where that tells them apart, else by id.
+QString withOrg(const Login &login, const Login &other)
+{
+    const bool names = !login.orgName.isEmpty() && !other.orgName.isEmpty() && login.orgName != other.orgName;
+    return QStringLiteral("%1 (%2)").arg(login.email, names ? login.orgName : QStringLiteral("organization ") + login.org);
 }
 
 // .claude.json is big and Claude Code rewrites it often; it is parsed again only when
@@ -692,6 +701,8 @@ HarnessCheck check(const Account &account, Harness harness, const OmpLogins *omp
         // the same: the account is only ever bound to its own.
         refuse(QStringLiteral("omp has no login for %1.").arg(source), QStringLiteral("Looked for %1 in %2.").arg(wanted->key(), where));
         out.loginHelps = true;
+        out.wanted = *wanted;
+        out.logins = ompLogins->logins;
         return out;
     }
     if (found.size() > 1) {
@@ -707,6 +718,41 @@ HarnessCheck check(const Account &account, Harness harness, const OmpLogins *omp
     }
     out.detail = QStringLiteral("Bound to %1%2").arg(found.first().key(), found.first().orgName.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(found.first().orgName));
     return out;
+}
+
+QStringList loginOutcome(const Account &account, const QList<Login> &before, const HarnessCheck &check)
+{
+    if (check.logins.isEmpty()) {
+        return {QStringLiteral("The login did not finish: omp still has no login for %1.").arg(account.name),
+                QStringLiteral("Restart in the header tries again.")};
+    }
+    QList<Login> gained;
+    Login other; // what the wanted login is told apart from: the new one, else one of its email
+    for (const Login &login : check.logins) {
+        if (std::none_of(before.cbegin(), before.cend(), [&login](const Login &old) {
+                return old.key() == login.key();
+            })) {
+            gained.append(login);
+        }
+        if (login.email == check.wanted.email) {
+            other = login;
+        }
+    }
+    const bool one = gained.size() == 1;
+    if (one) {
+        other = gained.first();
+    }
+    const bool sameEmail = other.email == check.wanted.email;
+    const QString wanted = sameEmail ? withOrg(check.wanted, other) : check.wanted.email;
+    const QString what = sameEmail ? QStringLiteral("organization") : QStringLiteral("account");
+    if (one) {
+        return {QStringLiteral("You signed in as %1, but %2 needs %3.")
+                    .arg(sameEmail ? withOrg(other, check.wanted) : other.email, account.name, wanted),
+                QStringLiteral("Restart in the header logs in again; switch %1s in the browser first.").arg(what)};
+    }
+    // Cancelled, failed, or a login omp had already was renewed: the list is the same.
+    return {QStringLiteral("omp still does not have the login %1 needs: %2.").arg(account.name, wanted),
+            QStringLiteral("Restart in the header logs in again; if the browser signed in another %1, switch there first.").arg(what)};
 }
 
 Harness preferred(const Config &config, const Account &account, const OmpLogins *ompLogins)

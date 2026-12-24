@@ -155,6 +155,8 @@ private:
     // logged in, failed or cancelled, comes back as a LoginEnded event, and the pane
     // checks again (see restart).
     QString loginCommand(const HarnessCheck &check) const;
+    // Prints what came of omp's login when omp still lacks the account's.
+    QString loginOutcomeCommand(const HarnessCheck &check) const;
     // Restart's work: checks the harness again and starts it, or logs in to omp first
     // when logIn and only that login is missing, or prints why it cannot start. Without
     // logIn (after a login) it waits for the shell to be free, see whenShellFree.
@@ -201,6 +203,7 @@ private:
     bool m_refused = false;    // the harness was refused: the shell only printed why, or logs in
     bool m_logIn = false;      // logs in at the start when omp lacks only the login
     bool m_loggingIn = false;  // the shell runs omp's login: that omp is not the pane's
+    QList<Login> m_loginsBefore; // omp's logins when that login began
     QString m_sessionPath; // D-Bus path of the Konsole session inside this process
     qint64 m_claudePid = 0; // the harness's process (claude or omp) last seen in this pane
     QString m_sessionId;

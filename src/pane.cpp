@@ -619,6 +619,7 @@ void Pane::launch(const QString &shell, const QString &resumeSession, const Harn
     // panes and --open do not: several at once would each open the browser.
     const bool refused = !isProgram() && check.state != HarnessCheck::State::Works;
     m_loggingIn = refused && m_logIn && check.loginHelps;
+    m_loginsBefore = check.logins;
     m_logIn = false;
     bool resumes = false;
     const QString command = m_loggingIn ? loginCommand(check) : refused ? refusalCommand(check) : launchCommand(resumeSession, &resumes);
@@ -727,6 +728,21 @@ QString Pane::loginCommand(const HarnessCheck &check) const
         command += QLatin1Char(' ') + shellQuote(word);
     }
     return command;
+}
+
+QString Pane::loginOutcomeCommand(const HarnessCheck &check) const
+{
+    // The lines name emails, so they go through a file, not the command line: a shell
+    // may put that in the window title, which KONVOY_DEBUG logs, and in its history.
+    const QString path = m_eventFile + QStringLiteral(".login");
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return refusalCommand(check);
+    }
+    for (const QString &line : Harnesses::loginOutcome(m_account, m_loginsBefore, check)) {
+        f.write("konvoy: " + line.toUtf8() + '\n');
+    }
+    return QStringLiteral(" /bin/sh -c ") + shellQuote(QStringLiteral("cat \"$0\"; rm -f \"$0\"")) + QLatin1Char(' ') + shellQuote(path);
 }
 
 void Pane::adoptSession()
@@ -1192,9 +1208,12 @@ void Pane::restartWith(const HarnessCheck &check, bool logIn, bool shellFree, co
         return;
     }
     // After a login only its result counts: a login cancelled, failed or of
-    // another email or organization prints why, and only Restart logs in again.
-    const bool login = logIn && !check.works() && check.loginHelps;
-    QString command = check.works() ? launchCommand(m_sessionId) : login ? loginCommand(check) : refusalCommand(check);
+    // another email or organization prints that, and only Restart logs in again.
+    const bool login = logIn && check.loginHelps;
+    QString command = check.works() ? launchCommand(m_sessionId)
+        : login                     ? loginCommand(check)
+        : check.loginHelps          ? loginOutcomeCommand(check)
+                                    : refusalCommand(check);
     if (m_refused && check.works()) {
         // The shell that printed the refusal started before the cause was fixed,
         // and installing omp (or bun) changes the PATH its start files set. The
@@ -1208,6 +1227,7 @@ void Pane::restartWith(const HarnessCheck &check, bool logIn, bool shellFree, co
     }
     m_refused = !check.works();
     m_loggingIn = login;
+    m_loginsBefore = check.logins;
     m_terminal->sendInput(command + QLatin1Char('\n'));
     if (window()->focusWidget() == focus) {
         focusTerminal();

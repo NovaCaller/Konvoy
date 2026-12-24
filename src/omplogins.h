@@ -162,6 +162,9 @@ struct HarnessCheck {
     // Refused only because omp lacks the account's login: logging in to it in omp
     // mends that. Every other refusal stays until its cause is fixed by hand.
     bool loginHelps = false;
+    // With loginHelps: the login omp lacks, and the ones it keeps instead.
+    Login wanted;
+    QList<Login> logins;
 
     bool works() const { return state == State::Works; }
     // Works, or would after that login: a pane opens, and its shell logs in first.
@@ -184,6 +187,10 @@ QList<Harness> order(const Config &config, const Account &account);
 // pending too while Konvoy does not know where it is: offered() and check() never
 // wait for the shell; a caller that must know calls Omp::installed() first.
 HarnessCheck check(const Account &account, Harness harness, const OmpLogins *ompLogins);
+// What came of a login in omp that left loginHelps set, in two lines for the pane's
+// terminal: another login came in, the login did not finish, or omp's list does not
+// tell which. before: the logins omp kept until then. Names emails.
+QStringList loginOutcome(const Account &account, const QList<Login> &before, const HarnessCheck &check);
 // The first harness in order() that works, a pending one counting as working; the
 // first offered one when none does.
 Harness preferred(const Config &config, const Account &account, const OmpLogins *ompLogins);

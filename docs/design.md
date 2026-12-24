@@ -154,8 +154,15 @@ foreground, as the fresh shell's start files may still run programs; past
 that the pane stays exited, and Restart starts omp. A login cancelled or
 failed, or one the account is not bound to (another email, or another
 organization than the one it names; omp keeps it, Konvoy leaves it there),
-leaves the check as it was: the pane prints the reason, and logs in again only
-on Restart.
+leaves the check as it was: the pane says what came of the login, and logs in
+again only on Restart. It compares omp's logins before and after. With one new
+login it names that and the one the account needs, by email, and by
+organization only when the emails are the same. With no login in omp at all
+the login did not finish. Else the list does not tell a cancelled login from
+one that renewed another login omp had, so the pane only names the login still
+missing. These lines go through a file next to the pane's event file, which
+the shell prints and removes: typed as a command, their emails could end up in
+the window title and the shell's history.
 Restored panes and ones from `--open` print the reason with "Restart in the
 header logs in to it here" rather than logging in at once, as several at once
 would each open the browser; their Restart logs in. While omp's login runs the
