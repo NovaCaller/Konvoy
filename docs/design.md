@@ -90,7 +90,9 @@ Claude Code stays the primary one: the factory default, listed first.
   goes on with its own PATH. Detection, the login check and logging in run `omp` itself, not
   `OmpCommand`, so `omp` must be on Konvoy's PATH or the interactive shell's;
   `OmpCommand` only changes what the pane runs. Konvoy unsets `OMP_PROFILE` and
-  `PI_PROFILE` at start, since an omp profile would move omp to another store.
+  `PI_PROFILE` at start, since an omp profile would move omp to another store,
+  and a pane's command empties them again, and sets `PI_CODING_AGENT_DIR` to
+  `OmpDir` again, after the shell's start files.
 
 | | Claude Code | omp |
 |---|---|---|

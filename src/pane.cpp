@@ -81,10 +81,12 @@ const QRegularExpression &ompPlainTitlePattern()
     return title;
 }
 
-// Quoted for the shell, which runs the pane's command line.
+// Quoted for the shell, which runs the pane's command line. A ' becomes '"'"', not
+// '\'': fish reads a backslash within quotes too, so only the former can be quoted
+// twice (see restartWith).
 QString shellQuote(const QString &text)
 {
-    return QLatin1Char('\'') + QString(text).replace(QLatin1Char('\''), QStringLiteral("'\\''")) + QLatin1Char('\'');
+    return QLatin1Char('\'') + QString(text).replace(QLatin1Char('\''), QStringLiteral("'\"'\"'")) + QLatin1Char('\'');
 }
 
 // Written at every start, so it always matches this Konvoy.
@@ -520,6 +522,11 @@ QString Pane::launchCommand(const QString &resumeSession, bool *resumes) const
         return command;
     }
     if (isOmp()) {
+        // An omp profile or another agent dir set in the shell's start files would move
+        // omp to another store than OmpDir, whose logins were checked. omp takes an
+        // empty profile as none, and sh, bash, zsh and fish all know export, also before
+        // a function or an alias.
+        command.prepend(QStringLiteral("export OMP_PROFILE= PI_PROFILE= PI_CODING_AGENT_DIR=%1; ").arg(shellQuote(m_account.ompDir)));
         // omp runs no Claude Code hooks; Konvoy's extension writes the same events.
         command += QStringLiteral(" --extension ") + shellQuote(Omp::extension());
         // omp moves a session started in the home folder to a temp folder unless told.
@@ -736,8 +743,8 @@ QString Pane::loginCommand(const HarnessCheck &check) const
     // the rest of the user's shell's command line, or the whole shell when it runs the
     // pane's first command; sh waits it out (the trap), so the pane hears of the end,
     // logged in, failed or cancelled, through its event file and goes on in a fresh
-    // shell. Its words come as arguments, so the script holds no ' and no double
-    // backslash, the two that fish reads otherwise than a POSIX shell in quotes.
+    // shell. Its words come as arguments, and the script holds no double backslash,
+    // which fish reads otherwise than a POSIX shell in quotes.
     // The omp, PATH and agent dir the login check runs with, not OmpCommand, and no omp
     // profile, which Konvoy unsets for itself: the login must land where the check
     // looks for it, also from a shell older than omp's install. The check decides
@@ -1248,10 +1255,9 @@ void Pane::restartWith(const HarnessCheck &check, bool logIn, bool shellFree, co
         // and installing omp (or bun) changes the PATH its start files set. The
         // pane's helper starts a fresh interactive shell, which reads them again,
         // as at the pane's start; KONVOY_DIR and KONVOY_SHELL are still in this
-        // shell's environment. Plain words only, for any shell (fish too). A
-        // harness still refused prints why in the current shell, since its quoted
-        // lines would need quoting twice here, and omp's login runs there too
-        // (it brings the PATH it needs).
+        // shell's environment. The command is quoted a second time here, for any
+        // shell (fish too, see shellQuote). A harness still refused prints why in the
+        // current shell, and omp's login runs there too (it brings the PATH it needs).
         command = QStringLiteral(" exec env KONVOY_COMMAND=") + shellQuote(command) + QLatin1Char(' ') + shellQuote(paneHelperPath());
     }
     m_refused = !check.works();
