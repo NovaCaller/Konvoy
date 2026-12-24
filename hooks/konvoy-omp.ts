@@ -22,8 +22,8 @@
  *    which may still go out on another login: omp picks a request's login before
  *    extensions see the request. Those are its side agents' (the advisor), and the
  *    main chat's after a /clear or /fresh, which give it a new random id that omp
- *    tells extensions of only in that request. A session lifts its bindings, its side
- *    agents' too, when it ends.
+ *    tells extensions of only in that request. The bindings outlast their session: omp
+ *    tells of its end before it has stopped its last requests.
  *
  * 3. Handoff. A prompt cache belongs to one login and lasts at most an hour, so a long
  *    chat that waits out a limit, or moves to another account, is sent again in full.
@@ -68,7 +68,6 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { SessionRestrictionLease } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 // Claude Code's names for the kinds of background tasks, which Konvoy shows.
@@ -511,10 +510,6 @@ export default function konvoy(pi: ExtensionAPI): void {
 	// The stored login the sessions are bound to, once found.
 	let login: Login | undefined;
 	const bound = new Set<string>();
-	// The lease of the latest restriction on each id the session bound: its own (a /new
-	// or /resume gives the main session another) and its side requests'. Each lifts its
-	// restriction when the session ends.
-	const leases = new Map<string, SessionRestrictionLease>();
 	const warned = new Set<string>();
 	const warnOnce = (ctx: ExtensionContext, what: string, message: string): void => {
 		if (warned.has(what) || !ctx.hasUI) return;
@@ -588,8 +583,11 @@ export default function konvoy(pi: ExtensionAPI): void {
 			pi.logger.warn("Konvoy: looking up the session's login failed", { error: String(error) });
 		}
 		try {
-			// A restriction replaces the one before it on the id, whose lease then lifts nothing.
-			leases.set(id, ctx.modelRegistry.authStorage.sessions.restrict(PROVIDER, id, found ? [found.key] : []));
+			// Replaces the restriction before it on the id. It is never lifted: omp tells
+			// of a session's end before it stops the session's run and its memory's last
+			// requests. Every session of the process is bound to the same login, so one
+			// omp revives under its id is rightly bound, and each id keeps a few bytes.
+			ctx.modelRegistry.authStorage.sessions.restrict(PROVIDER, id, found ? [found.key] : []);
 			if (found) {
 				login = found.login;
 				bound.add(id);
@@ -617,21 +615,6 @@ export default function konvoy(pi: ExtensionAPI): void {
 				session: request.session,
 			});
 		}
-	};
-	// A session that ends lifts its restrictions, as omp lifts a subagent's account
-	// pools. A lease lifts only its own restriction, so one a revived session has put on
-	// the same id since stays.
-	const unbind = (ctx: ExtensionContext): void => {
-		const sessions = ctx.modelRegistry.authStorage.sessions;
-		for (const [id, lease] of leases) {
-			try {
-				sessions.unrestrict(PROVIDER, id, lease);
-			} catch (error) {
-				pi.logger.warn("Konvoy: lifting the session's binding failed", { error: String(error) });
-			}
-		}
-		leases.clear();
-		bound.clear();
 	};
 
 	// ------------------------------------------------------------------ usage
@@ -1123,7 +1106,6 @@ export default function konvoy(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", (_event, ctx) => {
 		unpause(ctx);
 		checks.delete(ctx.sessionManager.getSessionId() ?? "");
-		unbind(ctx);
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
 		stopWatching(ctx);

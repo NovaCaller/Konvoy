@@ -294,8 +294,11 @@ picks that request's login before extensions see it, so the first one can
 still go out on another login. Its rate-limit headers are left out when the
 answer names another organization than the login's, or when their resets do
 not match the login's own usage report, which also catches a login of the
-same organization. The restrictions are
-lifted at `session_shutdown`.
+same organization. The restrictions stay when a session ends: omp sends
+`session_shutdown` before it stops the run and the memory backends' last
+requests, and lifts its own account pools only after them. All sessions of
+the process share the one login, so a session omp revives under its id is
+bound rightly.
 
 It writes the bound login's 5 hour and 7 day windows and saved resets as the
 pane's usage report (see "Usage block") from two sources. From the rate-limit
