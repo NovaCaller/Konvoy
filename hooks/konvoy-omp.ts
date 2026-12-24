@@ -41,8 +41,11 @@
  *    its next directive. A session that ends no turn, as it waits for its subagents,
  *    its background jobs or its user, or runs a long tool call, is checked once the
  *    window shows past the mark in an answer of any session of the omp process, or in
- *    omp's usage report. The pane then also tells the user, once per window, also when
- *    no chat is long enough for a handoff, and once more when the window is used up.
+ *    omp's usage report, as long as its cache is warm: its latest answer came in this
+ *    omp process, on the pane's login and from the model it still runs, and the cache
+ *    has not run out since. A handoff would send the whole chat again otherwise. The
+ *    pane then also tells the user, once per window, also when no chat is handed off,
+ *    and once more when the window is used up.
  *
  * 4. Usage. It writes the login's 5 hour and 7 day windows and saved resets as the
  *    pane's report for Konvoy's usage helper, as konvoy-statusline does for Claude
@@ -94,6 +97,8 @@ const HEADERS_FRESH_MS = 2 * 60_000;
 // A wait before a retry at least this long shows the pane paused. omp's own backoff
 // stays below 10 s; a wait for a window's reset takes minutes to days.
 const PAUSE_MS = 60_000;
+// What omp takes for the lifetime of a prompt cache its catalog names none for.
+const CACHE_DEFAULT_S = 300;
 
 const lower = (value: unknown): string => (typeof value === "string" ? value.trim().toLowerCase() : "");
 
@@ -355,6 +360,42 @@ export function answerOutcome(message: unknown): "limited" | "served" | undefine
 	if (field(message, "errorStatus") === 429) return "limited";
 	const error = field(message, "errorMessage");
 	return typeof error === "string" && /\b429\b|rate_limit_error/.test(error) ? "limited" : undefined;
+}
+
+// The prompt cache a session's latest answer left: when its request went out, the model
+// it belongs to, and whether it is of the kind that lasts an hour, not 5 minutes.
+export interface PromptCache {
+	at: number;
+	model: string;
+	long: boolean;
+}
+
+// The cache an answer that went through left, undefined for one that cached nothing. An
+// answer says which kind it wrote (omp's usage.cttl); one that only read the cache keeps
+// the kind of the one before.
+export function cacheOf(message: unknown, before: PromptCache | undefined): PromptCache | undefined {
+	const at = field(message, "timestamp");
+	const model = field(message, "model");
+	const usage = field(message, "usage");
+	const cached = Number(field(usage, "cacheRead") ?? 0) + Number(field(usage, "cacheWrite") ?? 0);
+	if (field(message, "provider") !== PROVIDER || typeof at !== "number" || typeof model !== "string" || !(cached > 0)) return undefined;
+	const written = field(usage, "cttl");
+	const hour = Number(field(written, "ephemeral1h") ?? 0) > 0;
+	const minutes = Number(field(written, "ephemeral5m") ?? 0) > 0;
+	return { at, model, long: hour || (!minutes && before?.model === model && before.long) };
+}
+
+// Whether that cache still lasts, for the model the session runs now: Claude keeps one
+// per model, and counts its lifetime from the last request that wrote or read it. The
+// lifetimes are the model's, in seconds, as omp's catalog has them; omp takes 5 minutes
+// for one it leaves out.
+export function cacheLasts(
+	cache: PromptCache | undefined,
+	model: { id: string; promptCache?: { short?: number; long?: number } } | undefined,
+	now = Date.now(),
+): boolean {
+	if (!cache || !model || cache.model !== model.id) return false;
+	return now - cache.at < (model.promptCache?.[cache.long ? "long" : "short"] ?? CACHE_DEFAULT_S) * 1000;
 }
 
 // The names of the tools an answer calls; one that calls none ends its run.
@@ -741,6 +782,21 @@ export default function konvoy(pi: ExtensionAPI): void {
 		if (outcome === "limited") limited.add(session);
 		else if (outcome === "served") limited.delete(session);
 	};
+	// The prompt cache of each session's latest answer, of those this omp process got on
+	// the pane's login: a cache belongs to one login, and a chat taken up from another
+	// pane, or restored, does not say which login served it.
+	const caches = new Map<string, PromptCache>();
+	const noteCache = (ctx: ExtensionContext, message: unknown): void => {
+		const session = ctx.sessionManager.getSessionId();
+		if (!session || answerOutcome(message) !== "served") return;
+		// Bound ids are restricted, but the first answer after a /fresh may still come
+		// from another login (see bindRequest).
+		const by = field(message, "credentialId");
+		const own = bound.has(session) && (typeof by !== "number" || ctx.modelRegistry.authStorage.sessions.permits(PROVIDER, session, by));
+		const cache = own ? cacheOf(message, caches.get(session)) : undefined;
+		if (cache) caches.set(session, cache);
+		else caches.delete(session);
+	};
 	// Sessions omp is compacting by itself, which omp tells extensions of with a start
 	// and an end: omp would refuse a handoff meanwhile, in the pane on screen.
 	const compacting = new Set<string>();
@@ -836,8 +892,11 @@ export default function konvoy(pi: ExtensionAPI): void {
 	// stays as long as it is, so one handoff tried per window does; until then (the
 	// chat too short yet, the login unknown or limited, omp compacting) each window
 	// past the mark that shows sets the check off again. A handoff that failed is tried
-	// again after the session's next turn. An idle main session holds omp's title; in a
-	// run omp shows the pane working anyway.
+	// again after the session's next turn. A chat without a warm cache (idle too long,
+	// just restored or taken up from another pane, on another model than its latest
+	// answer) is left as it is: the handoff would send all of it, just when the login
+	// runs low. Its next answer warms the cache, and that turn's end checks. An idle main
+	// session holds omp's title; in a run omp shows the pane working anyway.
 	const track = (ctx: ExtensionContext): void => {
 		const session = ctx.sessionManager.getSessionId();
 		if (!session) return;
@@ -847,7 +906,8 @@ export default function konvoy(pi: ExtensionAPI): void {
 				checks.delete(session);
 				return;
 			}
-			if (!prompted.has(`${session}|${windowKey(due)}`)) void handOffIfDue(ctx, ctx.isIdle(), due);
+			if (prompted.has(`${session}|${windowKey(due)}`)) return;
+			if (cacheLasts(caches.get(session), ctx.model)) void handOffIfDue(ctx, ctx.isIdle(), due);
 		});
 	};
 
@@ -967,7 +1027,16 @@ export default function konvoy(pi: ExtensionAPI): void {
 		else if (typed[1] === "compact" && typed[2].toLowerCase() !== "handoff") manualCompactQueued = true;
 		else manualHandoffRuns = true;
 	});
+	// At the answer, not the end of its turn, which comes only after its tool calls.
+	pi.on("message_end", (event, ctx) => {
+		noteCache(ctx, event.message);
+	});
+	// The chat goes on from another point, or from a summary: not what is cached.
+	pi.on("session_tree", (_event, ctx) => {
+		caches.delete(ctx.sessionManager.getSessionId() ?? "");
+	});
 	pi.on("session_compact", (_event, ctx) => {
+		caches.delete(ctx.sessionManager.getSessionId() ?? "");
 		if (!ownSession(ctx)) return;
 		releaseManualCompact(ctx);
 		manualHandoffRuns = false;

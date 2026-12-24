@@ -216,9 +216,18 @@ while (a director waiting for its vibe workers, a session waiting for its
 background jobs or in a long tool call, an idle worker) is checked once a
 window shows past the mark in an answer of any session of the process, or in
 omp's usage report, which the extension reads every 5 minutes and which also
-counts what other panes on that login used. The pane then also says, once per
-window, how much of which window its account has used and when it resets,
-whether or not a chat is long enough for a handoff, and once more when the
+counts what other panes on that login used. That check leaves a chat alone
+whose cache is not warm: the handoff would send all of it. Warm means that
+the chat's latest answer came in this omp process, on the pane's login and
+from the model the chat still runs on, and that its cache has not run out
+since. So a chat just restored, or taken up from another pane with `/resume`,
+is left alone until its next answer, as is one that was idle too long or
+switched to another model. How long the cache lasts comes from omp:
+the kind of cache the answers wrote (`usage.cttl`) and the lifetime omp's
+catalog gives the model for it, an hour or 5 minutes. omp's own refreshes of
+an idle cache are not seen, so such a chat counts as cold early. The pane then
+also says, once per window, how much of which window its account has used and
+when it resets, whether or not a chat is handed off, and once more when the
 window is used up. The numbers come from the
 rate-limit headers of the latest answer in the omp process
 (`anthropic-ratelimit-unified-5h-utilization` and `-reset`, the same for
