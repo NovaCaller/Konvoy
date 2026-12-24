@@ -394,8 +394,7 @@ void NewPaneDialog::fillHarnesses(bool chats)
             reason = it.value().reason;
             detail = it.value().detail;
             if (it.value().loginHelps) {
-                reason += harness() == Harness(it.key()) ? QStringLiteral(" Open logs in to it in the new pane, then starts omp.")
-                                                         : QStringLiteral(" Choose omp to log in to it in the new pane.");
+                reason = QStringLiteral("omp has no login for profile %1. Click Open to proceed to login.").arg(account->name);
             }
         }
     }
@@ -406,7 +405,10 @@ void NewPaneDialog::fillHarnesses(bool chats)
     }
     m_harnessReason->setText(reason);
     m_harnessReason->setToolTip(detail);
-    m_harnessReason->setVisible(!reason.isEmpty());
+    // Hidden by the choice alone (see updateOk) it keeps its place, so nothing moves.
+    QSizePolicy policy = m_harnessReason->sizePolicy();
+    policy.setRetainSizeWhenHidden(!reason.isEmpty());
+    m_harnessReason->setSizePolicy(policy);
     if (chats || (hadItems && harness() != before)) {
         m_chatsTimer->stop();
         fillChats();
@@ -523,7 +525,10 @@ void NewPaneDialog::updateOk()
                                   : QString());
     // A single harness stays greyed out (see fillHarnesses).
     m_harnessBox->setEnabled(!program && m_harnessBox->count() > 1);
-    m_harnessReason->setVisible(!program && !m_harnessReason->text().isEmpty());
+    // Open leads to omp's login only while omp is chosen, and only then is it said. The
+    // other reasons are of entries that cannot be chosen, and stay.
+    const bool otherChosen = harness() != Harness::Omp && m_checks.value(int(Harness::Omp)).loginHelps;
+    m_harnessReason->setVisible(!program && !otherChosen && !m_harnessReason->text().isEmpty());
     const QString f = folder();
     // A harness that cannot start, or whose check runs still, keeps Open off. omp that
     // lacks the account's login opens: the pane logs in to it first.

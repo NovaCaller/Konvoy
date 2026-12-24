@@ -137,8 +137,9 @@ reason and the pane shows exited.
 
 Only omp lacking the login is mended by logging in, so only that refusal
 offers it; every other one stays as it is. In the dialog such an omp entry
-stays choosable, its reason says Open logs in, and Open opens a pane whose
-shell logs in to omp instead of starting it:
+stays choosable, the line below says while it is chosen that Open leads to
+the login, and Open opens a pane whose shell logs in to omp instead of
+starting it:
 `PI_CODING_AGENT_DIR=<OmpDir> omp login anthropic`, the same omp and agent
 folder the check runs (not `OmpCommand`), so the login lands where the check
 looks. omp prints the sign-in link and opens it in the browser; the user signs
