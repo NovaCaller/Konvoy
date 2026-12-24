@@ -983,7 +983,8 @@ void Pane::applyEvent(const QStringList &fields)
         Q_EMIT sessionChanged();
     }
     // Claude Code's hook passes the session's config dir; omp's extension leaves it empty.
-    if (fields.size() > 5 && !isOmp()) {
+    // A program that runs a Claude Code stays the program.
+    if (fields.size() > 5 && !isOmp() && !isProgram()) {
         const Account *account = m_config->accountForConfigDir(fields.at(5));
         if (account && account->key != m_account.key) {
             setAccount(*account);

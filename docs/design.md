@@ -565,11 +565,15 @@ cannot take away that pane's done.
      which has no `agent_id`. Their API errors do not end the chat's turn.
    - `SessionStart` after a compact: the session goes on in the same process,
      with its background tasks.
-   - Every event from a claude that runs inside another agent in the pane, a
-     claude or an omp, such as a `claude -p` that a chat starts. It inherits the
-     pane's environment but is not the pane's chat.
-   - Every event from a claude whose process tree does not lead up to Konvoy,
-     such as one that omp's daemon (`omp daemon`) runs for a service or a PTY.
+   - Every event from a claude that runs inside another agent, a claude, an omp
+     or omp's daemon (`omp daemon`, which runs services and PTYs with the
+     environment of the omp that asked), such as a `claude -p` that a chat
+     starts. It inherits the pane's environment but is not the pane's chat. One
+     whose parent has gone (started detached) cannot be told from the pane's own
+     and counts. So does one whose process tree ends before Konvoy, as in a
+     sandbox with its own PID namespace (`bwrap --unshare-pid`). In tmux or a
+     container the hook may run too, but the pane shows exited: it finds no
+     claude below its shell (see "The processes").
    - Every event in an omp pane: Konvoy sets `KONVOY_HARNESS` (`claude`, `omp`
      or `program`) for every pane, and no claude is an omp pane's own chat,
      also not one typed into its shell after omp ended.

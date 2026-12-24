@@ -30,25 +30,23 @@ fi
 
 # A claude started inside a pane, such as a claude -p that a chat runs, inherits
 # KONVOY_PANE. Only the pane's own claude counts, so an event from a claude that has
-# another agent above it on the way up to Konvoy is left out. The walk stops at
-# Konvoy, because Konvoy itself may have been started from a chat. A claude whose
-# ancestry never reaches Konvoy, such as one that omp's background daemon started
-# with the pane's environment, is left out too.
+# another agent above it on the way up to Konvoy is left out. omp's background daemon
+# is such an agent: it starts services with the environment of the omp that asked. The
+# walk stops at Konvoy, because Konvoy itself may have been started from a chat. It may
+# also end before Konvoy, in a sandbox with its own PID namespace, and the claude there
+# counts. So does a nested one whose parent has gone (started detached): nothing above
+# it tells it from the pane's own.
 agents=0
-reached=
 pid=$PPID
 while [ "$pid" -gt 1 ] && read -r comm 2>/dev/null <"/proc/$pid/comm"; do
-    if [ "$comm" = konvoy ]; then
-        reached=1
-        break
-    fi
-    case $comm in claude | omp) agents=$((agents + 1)) ;; esac
+    [ "$comm" = konvoy ] && break
+    case $comm in claude | omp | "omp daemon") agents=$((agents + 1)) ;; esac
     read -r stat 2>/dev/null <"/proc/$pid/stat" || break
     stat=${stat##*) }
     stat=${stat#* }
     pid=${stat%% *}
 done
-if [ -z "$reached" ] || [ "$agents" -gt 1 ]; then
+if [ "$agents" -gt 1 ]; then
     exit 0
 fi
 
