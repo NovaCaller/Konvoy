@@ -13,10 +13,14 @@ class QTimer;
 struct UsageWindow {
     double percent = -1; // below 0: unknown
     qint64 resetsAt = 0; // epoch seconds, 0: unknown
+    qint64 period = 0;   // seconds between two resets, 0: the next window starts with a request
 
     bool known() const { return percent >= 0; }
     // The window ended after these numbers were taken: it starts again from 0.
     bool passed(qint64 now) const { return resetsAt > 0 && resetsAt <= now; }
+    // The next reset, 0 when unknown. A window with a period goes on in the same rhythm
+    // after a reset, so its next one is known before a session reports it.
+    qint64 nextReset(qint64 now) const;
     // Used up and not reset since: the account is at its limit until resetsAt. Rounded
     // like percentText, so a window counts as full exactly when it reads 100%.
     bool full(qint64 now) const { return known() && !passed(now) && qRound(percent) >= 100; }

@@ -29,6 +29,14 @@ UsageWindow readWindow(const QJsonObject &o)
 }
 }
 
+qint64 UsageWindow::nextReset(qint64 now) const
+{
+    if (!passed(now)) {
+        return resetsAt;
+    }
+    return period > 0 ? resetsAt + ((now - resetsAt) / period + 1) * period : 0;
+}
+
 QString UsageWindow::percentText(qint64 now) const
 {
     if (!known()) {
@@ -138,6 +146,7 @@ void UsageModel::load()
         const QJsonObject limits = a.value(QLatin1String("limits")).toObject();
         u.fiveHour = readWindow(limits.value(QLatin1String("five_hour")).toObject());
         u.sevenDay = readWindow(limits.value(QLatin1String("seven_day")).toObject());
+        u.sevenDay.period = 7 * 86400;
         const QJsonObject resets = a.value(QLatin1String("extra")).toObject().value(QLatin1String("resets")).toObject();
         u.resetsAvailable = resets.value(QLatin1String("available")).toInt();
         u.resetsExpireAt = qint64(resets.value(QLatin1String("expires_at")).toDouble());

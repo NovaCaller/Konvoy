@@ -325,8 +325,11 @@ for the 5 hour and one for the 7 day limit. Each line has a bar in the
 account colour, the percent (orange from 80, red from 95) and the reset
 time. A click on any reset time switches all of them between the clock time
 ("04:30") and the time left ("2h 15m"), and the choice is kept for the next
-start. When no pane of an account is open, its bars are dimmed and its name
-row says from when the numbers are.
+start. The 7 day limit resets in a fixed rhythm, so once its reset has
+passed the line shows 0 % and the next one, 7 days on, without waiting for a
+session to report it. The next 5 hour window starts with a request, so until
+then its line has no reset time. When no pane of an account is open, its bars
+are dimmed and its name row says from when the numbers are.
 
 * A small helper, `konvoy-usage` (Python, standard library only), collects
   the numbers and writes them to `$XDG_RUNTIME_DIR/konvoy/usage.json`. **It

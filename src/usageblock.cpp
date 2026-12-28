@@ -215,8 +215,8 @@ void UsageBlock::paintEvent(QPaintEvent *)
         const QList<std::pair<QString, UsageWindow>> windows{{QStringLiteral("5h"), u ? u->fiveHour : none},
                                                              {QStringLiteral("7d"), u ? u->sevenDay : none}};
         for (const auto &[label, win] : windows) {
-            const bool passed = win.passed(now);
-            const double percent = passed ? 0 : win.percent;
+            const double percent = win.passed(now) ? 0 : win.percent;
+            const qint64 next = win.nextReset(now);
             p.setFont(small);
             p.setPen(dimmer);
             p.drawText(QRectF(12, y, 22, 16), Qt::AlignVCenter | Qt::AlignLeft, label);
@@ -225,12 +225,12 @@ void UsageBlock::paintEvent(QPaintEvent *)
             p.setPen(stale || !win.known() ? dim : percentColor(percent, text));
             p.drawText(QRectF(barX + barWidth + 6, y, percentWidth, 16), Qt::AlignVCenter | Qt::AlignRight,
                        win.known() ? QStringLiteral("%1%").arg(qRound(percent)) : QStringLiteral("–"));
-            if (win.known() && win.resetsAt > 0 && !passed) {
+            if (win.known() && next > 0) {
                 p.setFont(tiny);
                 p.setPen(dimmer);
                 const QRectF cell(w - resetWidth - 10, y, resetWidth, 16);
                 p.drawText(cell, Qt::AlignVCenter | Qt::AlignRight,
-                           resetGlyph + (m_timeLeft ? timeLeft(win.resetsAt - now) : when(win.resetsAt, now, true)));
+                           resetGlyph + (m_timeLeft ? timeLeft(next - now) : when(next, now, true)));
                 m_resetRects.append(cell);
             }
             y += windowHeight;
@@ -262,7 +262,11 @@ QString UsageBlock::tooltip(int index, qint64 now) const
             continue;
         }
         if (win.passed(now)) {
-            lines << QStringLiteral("%1: reset since %2").arg(label, when(win.resetsAt, now));
+            QString line = QStringLiteral("%1: reset since %2").arg(label, when(win.resetsAt, now));
+            if (const qint64 next = win.nextReset(now); next > 0) {
+                line += QStringLiteral(", next reset %1 (in %2)").arg(when(next, now), timeLeft(next - now));
+            }
+            lines << line;
         } else if (win.resetsAt > 0) {
             lines << QStringLiteral("%1: %2% used, resets %3 (in %4)").arg(label).arg(qRound(win.percent)).arg(when(win.resetsAt, now), timeLeft(win.resetsAt - now));
         } else {
