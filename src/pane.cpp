@@ -620,7 +620,7 @@ void Pane::applyEvent(const QStringList &fields)
         m_sessionId = session;
         Q_EMIT sessionChanged();
     }
-    if (fields.size() > 5) {
+    if (fields.size() > 5 && !isProgram()) {
         const Account *account = m_config->accountForConfigDir(fields.at(5));
         if (account && account->key != m_account.key) {
             setAccount(*account);
