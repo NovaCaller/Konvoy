@@ -518,9 +518,10 @@ void Pane::start(const QString &shell, const QString &resumeSession)
     // helper that takes no arguments. The helper starts the account command in an
     // interactive shell, so shell functions work, and leaves an interactive shell
     // in the pane when Claude ends.
+    openEventFile();
     // Claude Code's hook and status line stay silent without KONVOY_PANE: a Claude Code
     // that a harness starts is not the pane's chat.
-    const QList<QPair<QByteArray, QString>> vars = m_account.harnessVariables() + QList<QPair<QByteArray, QString>>{
+    QList<QPair<QByteArray, QString>> vars{
         {QByteArrayLiteral("KONVOY_PANE"), m_account.harness ? QString() : m_id},
         {QByteArrayLiteral("KONVOY_DIR"), m_folder},
         {QByteArrayLiteral("KONVOY_SHELL"), shell},
@@ -528,13 +529,16 @@ void Pane::start(const QString &shell, const QString &resumeSession)
         // with env, because not every shell has export.
         {QByteArrayLiteral("KONVOY_COMMAND"), isProgram() ? command + QStringLiteral("; exec env KONVOY_ENDED=%1 \"$KONVOY_SHELL\" -i").arg(m_id) : command},
     };
-    for (const auto &[name, value] : vars) {
+    if (m_account.harness) {
+        vars.append({QByteArrayLiteral("KONVOY_EVENTS"), m_eventFile});
+        vars.append(m_account.harnessVariables());
+    }
+    for (const auto &[name, value] : std::as_const(vars)) {
         qputenv(name.constData(), value.toLocal8Bit());
     }
-    openEventFile();
     const QString helper = paneHelperPath();
     m_terminal->startProgram(helper, {helper});
-    for (const auto &[name, value] : vars) {
+    for (const auto &[name, value] : std::as_const(vars)) {
         qunsetenv(name.constData());
     }
     adoptSession();
@@ -577,10 +581,10 @@ void Pane::setCaption(const QString &caption)
     const QChar symbol = trimmed.at(0);
     const bool animating = symbol == QChar(0x25D0) || symbol == QChar(0x25D1);
     m_titleSeen = true;
-    if (isProgram()) {
+    if (isProgram() && !(m_account.harness && m_lastEventAt > 0)) {
         // A program has no hooks; its title says it all. Besides Claude's symbols it may
         // show "?": it waits for you, like a question. A still symbol after that means
-        // you answered.
+        // you answered. A harness that reports events says both with them.
         if (symbol == QLatin1Char('?') && m_hookState != PaneState::Question) {
             m_hookState = PaneState::Question;
             m_seen = false;
@@ -676,6 +680,10 @@ void Pane::applyEvent(const QStringList &fields)
         m_hookState = PaneState::Idle;
         m_backgroundTasks.clear();
         m_seen = true;
+        if (m_account.harness && session.isEmpty() && !m_sessionId.isEmpty()) {
+            m_sessionId.clear(); // a new chat that cannot be continued yet
+            Q_EMIT sessionChanged();
+        }
     } else if (event == QLatin1String("UserPromptSubmit")) {
         m_hookState = PaneState::Working;
         m_promptAt = QDateTime::currentMSecsSinceEpoch();
@@ -714,6 +722,8 @@ void Pane::applyEvent(const QStringList &fields)
 void Pane::recompute()
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    // A harness may have a symbol that never spins.
+    const bool titleTells = m_account.harness ? m_workingSince > 0 : m_titleSeen;
     PaneState s = PaneState::Starting;
     if (m_exited) {
         s = PaneState::Exited;
@@ -729,9 +739,9 @@ void Pane::recompute()
             // Without title symbols only Stop ends a turn. With them, a still symbol
             // means the turn is over (finished or interrupted with Esc), after a grace
             // for the title, which Konsole reports about 2 s late.
-            if (!m_titleSeen || now - m_promptAt < 3500) {
+            if (!titleTells || now - m_promptAt < 3500) {
                 s = PaneState::Working;
-                if (m_titleSeen) {
+                if (titleTells) {
                     QTimer::singleShot(3600, this, &Pane::recompute);
                 }
             } else {

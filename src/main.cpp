@@ -17,12 +17,13 @@ namespace
 {
 // A Konvoy started from inside a Claude Code session (or any shell that ran one)
 // inherits CLAUDECODE, CLAUDE_CONFIG_DIR and friends, one from a harness's pane that
-// pane's account. The panes must start clean.
+// pane's account and event file. The panes must start clean.
 void clearClaudeEnvironment()
 {
     const QStringList env = QProcessEnvironment::systemEnvironment().keys();
     for (const QString &name : env) {
-        if (name.startsWith(QLatin1String("CLAUDE")) || name.startsWith(QLatin1String("KONVOY_ACCOUNT"))) {
+        if (name.startsWith(QLatin1String("CLAUDE")) || name.startsWith(QLatin1String("KONVOY_ACCOUNT"))
+            || name == QLatin1String("KONVOY_EVENTS")) {
             qunsetenv(name.toLocal8Bit().constData());
         }
     }

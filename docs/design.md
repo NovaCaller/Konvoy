@@ -84,6 +84,35 @@ that is taken is left out with a warning on stderr.
 reach it. Variables you set yourself, such as `ANTHROPIC_API_KEY`, reach a
 harness as they reach any program you start.
 
+### Events
+
+A title cannot tell a permission from a question or name background tasks. A
+harness can say so by adding lines to the file in `KONVOY_EVENTS`, the format
+Konvoy's Claude Code hook writes, tab separated:
+
+```
+time  event  chat id  tool  type  config dir  background tasks
+```
+
+`time` is in seconds since 1970, with decimals. Fields at the end can be left
+out, `type` and `config dir` stay empty. A line counts once it ends with a
+newline, and an unknown event changes nothing.
+
+| Event | The pane |
+|---|---|
+| `SessionStart` | idle, in the chat with that id; without an id in one that cannot be continued yet |
+| `UserPromptSubmit` | working, at the start of a turn and after an answered dialog |
+| `PermissionRequest` | needs permission |
+| `PreToolUse` with the tool `AskUserQuestion` | question |
+| `Stop` | done, or in background while the last field names tasks (`shell,subagent`) |
+
+Only the pane's own chat reports, not its subagents. The end needs no event,
+the shell in the foreground tells it. The pane shows a title only with a symbol
+and a space in front of its text. After the first event the symbol says no more
+than whether it spins: one that did and stands still ends the turn too, one that
+never does changes nothing, and `?` no longer counts. A symbol that spins always
+shows working, so it has to stand still while the harness waits for you.
+
 ## Programs
 
 Besides Claude Code, the config can list other terminal programs (`Programs`,
