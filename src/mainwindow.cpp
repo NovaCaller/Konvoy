@@ -318,6 +318,8 @@ void MainWindow::closePane(Pane *pane)
     const bool selected = selectedPane() != nullptr;
     // Only a pane that works, waits for an answer or runs background tasks asks first.
     if (pane->isBusy()) {
+        // Its shell may end behind the question and take the pane with it.
+        const QPointer<Pane> still(pane);
         const PaneState state = pane->state();
         const QString doing = state == PaneState::Working  ? QStringLiteral("Claude is working")
             : state == PaneState::Background               ? QStringLiteral("Background tasks still run")
@@ -327,7 +329,7 @@ void MainWindow::closePane(Pane *pane)
                                                   QStringLiteral("%1 in this pane:\n\n%2\n\nClose it anyway?").arg(doing, describe(pane)),
                                                   QMessageBox::Close | QMessageBox::Cancel,
                                                   QMessageBox::Cancel);
-        if (answer != QMessageBox::Close) {
+        if (answer != QMessageBox::Close || !still) {
             return;
         }
     }

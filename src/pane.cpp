@@ -320,13 +320,17 @@ void PaneHeader::mouseMoveEvent(QMouseEvent *event)
     m_pressed = false;
     auto *mime = new QMimeData;
     mime->setData(Pane::mimeType, m_pane->id().toUtf8());
-    auto *drag = new QDrag(this);
+    // The pane's shell may end during the drag and take this header with it.
+    const QPointer<PaneHeader> still(this);
+    auto *drag = new QDrag(window());
     drag->setMimeData(mime);
     drag->setPixmap(grab());
     drag->setHotSpot(m_pressPos);
     setCursor(Qt::ClosedHandCursor);
     drag->exec(Qt::MoveAction);
-    setCursor(Qt::PointingHandCursor);
+    if (still) {
+        setCursor(Qt::PointingHandCursor);
+    }
 }
 
 void PaneHeader::mouseReleaseEvent(QMouseEvent *)
