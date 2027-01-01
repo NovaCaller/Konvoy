@@ -259,6 +259,9 @@ cannot take away that pane's done.
      but is not the pane's chat.
 3. **The processes.** Every 2 seconds a pane checks whether its claude process
    is still the same. A new one means an account switch, none means exited.
+   A Claude over ssh, in a container or started with `exec` is not found below
+   the shell: it shows exited once no shell is left or, if its hooks report,
+   once a shell is in front.
    When a background task ends, Claude starts a turn by itself (it fires
    `UserPromptSubmit`), and that turn's `Stop` brings the new list. A shell
    stopped from Claude's task list may end without such a turn, so a pane in

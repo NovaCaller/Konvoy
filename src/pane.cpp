@@ -33,6 +33,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <csignal>
 
 namespace
 {
@@ -98,6 +99,18 @@ qint64 foregroundProcess(qint64 shell)
     const QList<QByteArray> rest = stat.mid(stat.lastIndexOf(')') + 2).split(' ');
     // The shell is a child of Konvoy. A later process with the same number is not.
     return rest.value(1).toLongLong() == QCoreApplication::applicationPid() ? rest.value(5).toLongLong() : 0;
+}
+
+// A shell at its prompt ignores the signals that stop a job, which what it starts does not.
+bool isShell(qint64 pid)
+{
+    QFile f(QStringLiteral("/proc/%1/status").arg(pid));
+    if (!f.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QByteArray status = f.readAll();
+    const quint64 ignored = status.mid(status.indexOf("SigIgn:") + 8, 16).toULongLong(nullptr, 16);
+    return (ignored >> (SIGTTOU - 1) & 1) && (ignored >> (SIGTSTP - 1) & 1);
 }
 
 // Tasks Claude runs for itself, not for the user, do not keep a pane busy.
@@ -904,11 +917,10 @@ void Pane::watchClaude()
             checkBackground();
             return;
         }
-        m_claudePid = 0;
     }
-    const bool hadClaude = m_titleSeen || m_hookState != PaneState::Starting;
+    const qint64 front = foregroundProcess(m_shellPid);
     QHash<qint64, QString> names;
-    const QList<qint64> pids = foregroundProcess(m_shellPid) > 0 ? descendants(m_shellPid, &names) : QList<qint64>();
+    const QList<qint64> pids = front > 0 ? descendants(m_shellPid, &names) : QList<qint64>();
     for (qint64 pid : pids) {
         if (names.value(pid) != QLatin1String("claude")) {
             continue;
@@ -924,8 +936,16 @@ void Pane::watchClaude()
         }
         return;
     }
-    // Claude is gone without a SessionEnd (a crash, a kill): the pane shows it.
-    if (hadClaude && !m_exited) {
+    // A script named claude may start ssh or a container in its place with exec: the same
+    // process goes on under another name.
+    const bool ended = m_claudePid > 0 && !pids.contains(m_claudePid);
+    if (ended) {
+        m_claudePid = 0;
+    }
+    // Claude is gone without a SessionEnd (a crash, a kill): the pane shows it. One over
+    // ssh, in a container or started with exec was never below the shell. It ended once no
+    // shell is left or, if its hooks report, a shell is in the foreground.
+    if (!m_exited && (ended || front == 0 || (m_lastEventAt > 0 && isShell(front)))) {
         m_exited = true;
         recompute();
     }
