@@ -169,5 +169,4 @@ private:
     QStringList m_backgroundTasks;
     int m_quietChecks = 0;       // checks in a row without a background shell
     qint64 m_restartUntil = 0;   // how long a click on Restart still waits for the shell
-    bool m_programSeen = false;  // a program pane's program has run
 };
