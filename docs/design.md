@@ -55,6 +55,27 @@ hook reports the config dir it sees, and the pane follows.
 An entry without its own colour gets the palette colour of its place in the
 list, so giving one entry a colour leaves the others' as they were.
 
+## Harnesses
+
+A pane can run another coding agent than Claude Code. The config lists them
+under `Harnesses`, each with a group `[Harness <key>]`:
+
+| Key | Meaning |
+|---|---|
+| `Name` | shown in the new pane dialog and in front of the pane's title |
+| `Command` | what the pane's shell runs |
+| `Value.<account>` | optional text for that account, such as a profile |
+
+`Harness=<key>` under `[General]` is what new panes start with, and in an
+account's group what that account's panes start with; `claude` stands for
+Claude Code, which is the default. An entry without a command or with a key
+that is taken is left out with a warning on stderr.
+
+**A harness brings its own login.** Konvoy gives it the account's key and
+`Value`, never its Claude login: the account's command and config dir do not
+reach it. Variables you set yourself, such as `ANTHROPIC_API_KEY`, reach a
+harness as they reach any program you start.
+
 ## Programs
 
 Besides Claude Code, the config can list other terminal programs (`Programs`,

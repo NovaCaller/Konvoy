@@ -29,6 +29,7 @@ Config::Config(const QString &file)
     m_usageKeep = file.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation) + QStringLiteral("/konvoy-usage.json")
                                  : QFileInfo(file).absoluteFilePath() + QStringLiteral(".usage.json");
     loadAccounts();
+    loadHarnesses();
 }
 
 void Config::loadAccounts()
@@ -49,6 +50,7 @@ void Config::loadAccounts()
             a.color = palette().at(paletteIndex % palette().size());
         }
         ++paletteIndex;
+        a.defaultHarness = g.readEntry("Harness", QString());
         m_accounts.append(a);
     }
     if (m_accounts.isEmpty()) {
@@ -77,6 +79,64 @@ void Config::loadAccounts()
         }
         m_programs.append(a);
     }
+}
+
+void Config::loadHarnesses()
+{
+    const KConfigGroup general = m_config->group(QStringLiteral("General"));
+    for (const QString &key : general.readEntry("Harnesses", QStringList())) {
+        const KConfigGroup g = m_config->group(QStringLiteral("Harness ") + key);
+        Harness h;
+        h.key = key;
+        h.name = g.readEntry("Name", key);
+        h.command = g.readEntry("Command", QString());
+        for (const Account &a : std::as_const(m_accounts)) {
+            h.values.insert(a.key, g.readEntry(QStringLiteral("Value.") + a.key, QString()));
+        }
+        if (h.command.isEmpty() || harness(key) || key.compare(claudeKey(), Qt::CaseInsensitive) == 0) {
+            qWarning("konvoy: harness %s needs a Command and a name that no other one uses", qPrintable(key));
+            continue;
+        }
+        m_harnesses.append(h);
+    }
+    m_defaultHarness = general.readEntry("Harness", QString());
+    QStringList chosen{m_defaultHarness};
+    for (const Account &a : std::as_const(m_accounts)) {
+        chosen.append(a.defaultHarness);
+    }
+    chosen.removeDuplicates();
+    for (const QString &key : std::as_const(chosen)) {
+        if (!key.isEmpty() && !harness(key) && key.compare(claudeKey(), Qt::CaseInsensitive) != 0) {
+            qWarning("konvoy: no harness %s, Claude Code runs instead", qPrintable(key));
+        }
+    }
+}
+
+const Harness *Config::harness(const QString &key) const
+{
+    for (const Harness &h : m_harnesses) {
+        if (h.key.compare(key, Qt::CaseInsensitive) == 0) {
+            return &h;
+        }
+    }
+    return nullptr;
+}
+
+const Harness *Config::defaultHarness(const Account &account) const
+{
+    return account.program ? nullptr : harness(account.defaultHarness.isEmpty() ? m_defaultHarness : account.defaultHarness);
+}
+
+Account Config::runWith(const Account &account, const Harness &harness)
+{
+    Account a;
+    a.key = account.key;
+    a.name = account.name;
+    a.color = account.color;
+    a.program = true;
+    a.command = harness.command;
+    a.harness = harness;
+    return a;
 }
 
 const Account *Config::account(const QString &key) const

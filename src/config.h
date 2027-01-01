@@ -2,9 +2,21 @@
 
 #include <KSharedConfig>
 #include <QColor>
+#include <QHash>
 #include <QList>
 #include <QString>
 #include <QStringList>
+
+#include <optional>
+
+// Another coding agent that a pane can run in place of Claude Code. It has a login of
+// its own; see docs/design.md, "Harnesses".
+struct Harness {
+    QString key; // its name in the config and in the saved layout
+    QString name;
+    QString command;                // run by the pane's shell
+    QHash<QString, QString> values; // what it gets to know about an account, by account key
+};
 
 struct Account {
     QString key;       // also the letter on the badge
@@ -20,6 +32,9 @@ struct Account {
     QString status;
     int statusEvery = 10;
     QString badge;
+    QString defaultHarness = QString(); // the account's own, empty for the general one
+    // Set in a pane that runs a harness, see Config::runWith().
+    std::optional<Harness> harness = std::nullopt;
 };
 
 // Konvoy's settings, ~/.config/konvoyrc unless another file is given.
@@ -33,6 +48,16 @@ public:
     // An account or a program.
     const Account *account(const QString &key) const;
     const Account *accountForConfigDir(const QString &dir) const;
+
+    const QList<Harness> &harnesses() const { return m_harnesses; }
+    // None for Claude Code, whose key is "claude", and for an unknown key.
+    const Harness *harness(const QString &key) const;
+    static QString claudeKey() { return QStringLiteral("claude"); }
+    // What a new pane of the account runs, none for Claude Code.
+    const Harness *defaultHarness(const Account &account) const;
+    // The account as a pane with a harness shows it: a program with the account's badge
+    // and name. Nothing of the account's Claude Code goes along.
+    static Account runWith(const Account &account, const Harness &harness);
 
     QString shell() const;
 
@@ -61,6 +86,7 @@ public:
 
 private:
     void loadAccounts();
+    void loadHarnesses();
     QStringList readFolders(const char *key) const;
     void writeFolders(const char *key, const QStringList &folders);
 
@@ -69,4 +95,6 @@ private:
     QString m_usageKeep;
     QList<Account> m_accounts;
     QList<Account> m_programs;
+    QList<Harness> m_harnesses;
+    QString m_defaultHarness;
 };
