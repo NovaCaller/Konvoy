@@ -23,6 +23,8 @@ else
     head=$(head -c 4096)
     cat >/dev/null
 fi
+# What a tool is asked to do may have fields of the same names. Claude Code's own come first.
+head=${head%%'"tool_input":'*}
 
 # A claude started inside a pane, such as a claude -p that a chat runs, inherits
 # KONVOY_PANE. Only the pane's own claude counts, so an event from a claude that has
