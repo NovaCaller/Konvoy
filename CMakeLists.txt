@@ -9,6 +9,10 @@ include(KDECMakeSettings)
 include(KDECompilerSettings NO_POLICY_SCOPE)
 include(FeatureSummary)
 
+# Else CMake pads the library path of the program in the build folder with empty entries,
+# and the loader takes those for the current folder.
+set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
+
 find_package(Qt6 6.6 REQUIRED COMPONENTS Core Gui Widgets DBus)
 find_package(KF6 6.0 REQUIRED COMPONENTS CoreAddons Config Parts XmlGui DBusAddons Notifications WindowSystem)
 
