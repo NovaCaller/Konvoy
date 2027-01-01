@@ -7,6 +7,9 @@
 #              (a binary, a wrapper script or a shell function)
 #   ConfigDir  the account's CLAUDE_CONFIG_DIR, ~/.claude for the default one
 #   Color      optional, a palette colour is used when missing
+#
+# Keep passwords and keys out of the commands in this file: while a command
+# runs, every user of this computer can read it in the process list.
 
 [General]
 Accounts=A
