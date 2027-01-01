@@ -64,13 +64,19 @@ public:
     QString id() const { return m_id; }
     const Account &account() const { return m_account; }
     QString folder() const { return m_folder; }
-    // A program pane (not Claude Code): no folder, chats or hooks.
+    // A program pane (not Claude Code): no folder, chats or hooks. One that runs a
+    // harness has a folder, and an account's badge.
     bool isProgram() const { return m_account.program; }
+    bool hasFolder() const { return !m_account.program || m_account.harness; }
+    // Empty for Claude Code and for a program.
+    QString harnessKey() const { return m_account.harness ? m_account.harness->key : QString(); }
     // What the header and the card name the pane by: the folder, or the program's name.
     QString place() const;
-    // Who works in the pane: Claude, or the program by its name.
+    // Who works in the pane: Claude, or the harness or program by its name.
     QString agentName() const;
     QString title() const { return m_title; }
+    // The title behind the name of the pane's harness, for wherever it shows.
+    QString shownTitle() const;
     PaneState state() const { return m_state; }
     qint64 stateSince() const { return m_stateSince; }
     QString sessionId() const { return m_sessionId; }

@@ -35,6 +35,8 @@ struct Account {
     QString defaultHarness = QString(); // the account's own, empty for the general one
     // Set in a pane that runs a harness, see Config::runWith().
     std::optional<Harness> harness = std::nullopt;
+    // What Konvoy tells the harness about the account, as environment variables.
+    QList<QPair<QByteArray, QString>> harnessVariables() const;
 };
 
 // Konvoy's settings, ~/.config/konvoyrc unless another file is given.

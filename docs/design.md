@@ -66,6 +66,14 @@ under `Harnesses`, each with a group `[Harness <key>]`:
 | `Command` | what the pane's shell runs |
 | `Value.<account>` | optional text for that account, such as a profile |
 
+The new pane dialog then offers them next to Claude Code, for every account.
+Without an entry nothing about a harness shows anywhere. The pane is a program
+pane (see below) that has a folder and the account's badge: its state comes from
+its title, and its command runs in the user's shell, with `KONVOY_ACCOUNT` set to
+the account's key and `KONVOY_ACCOUNT_VALUE` to its `Value`. `KONVOY_PANE` is
+empty there, so a Claude Code that the harness starts reports nothing. A
+harness that is not installed shows the shell's error, then exited.
+
 `Harness=<key>` under `[General]` is what new panes start with, and in an
 account's group what that account's panes start with; `claude` stands for
 Claude Code, which is the default. An entry without a command or with a key
@@ -203,6 +211,9 @@ Copy, paste and search come from the embedded Konsole terminal.
   conversation, which a program doesn't need, and the folder list says so in
   its place (the dialog keeps its size). The letter keys pick programs
   too.
+* **Harness**: Claude Code or one of the config's harnesses, at the bottom of the
+  dialog and only when the config lists any. It starts at the account's default
+  and stays where the user put it.
 * **Folder**: pinned folders first (a star pins or unpins, they keep the
   order they were pinned in), then recent folders, then a browse button.
   The last used folder is selected.
@@ -405,7 +416,9 @@ are dimmed and its name row says from when the numbers are.
   for an answer or runs background tasks there. Middle click on a card or a header closes a pane.
 * On the next start Konvoy restores the panes with their order, slot sizes,
   folders and accounts, and continues each chat with `--resume` and the
-  last session id the pane saw. A program pane starts its command anew. Focus mode, the current pane, the minimized
+  last session id the pane saw. A program pane starts its command anew. A pane
+  with a harness is saved with its `Harness`; if that is gone from the config,
+  Claude Code opens in the folder with a new chat. Focus mode, the current pane, the minimized
   panes, the sidebar width and collapse and the window size come back too. The layout is saved
   a second after each change and on close, in `konvoystaterc` in the XDG
   state folder. A config given with `--config` keeps its own state next to

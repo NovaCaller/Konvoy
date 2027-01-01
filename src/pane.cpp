@@ -314,7 +314,7 @@ void PaneHeader::paintEvent(QPaintEvent *)
     const qreal titleX = 32 + folderWidth + 8;
     const qreal titleWidth = right - titleX;
     p.drawText(QRectF(titleX, 0, titleWidth, r.height() - 2), Qt::AlignVCenter | Qt::AlignLeft,
-               QFontMetrics(small).elidedText(m_pane->title(), Qt::ElideRight, int(titleWidth)));
+               QFontMetrics(small).elidedText(m_pane->shownTitle(), Qt::ElideRight, int(titleWidth)));
 
     Theme::paintStateIcon(p, QPointF(iconX, (r.height() - 2) / 2), state);
 }
@@ -518,8 +518,10 @@ void Pane::start(const QString &shell, const QString &resumeSession)
     // helper that takes no arguments. The helper starts the account command in an
     // interactive shell, so shell functions work, and leaves an interactive shell
     // in the pane when Claude ends.
-    const QList<QPair<QByteArray, QString>> vars{
-        {QByteArrayLiteral("KONVOY_PANE"), m_id},
+    // Claude Code's hook and status line stay silent without KONVOY_PANE: a Claude Code
+    // that a harness starts is not the pane's chat.
+    const QList<QPair<QByteArray, QString>> vars = m_account.harnessVariables() + QList<QPair<QByteArray, QString>>{
+        {QByteArrayLiteral("KONVOY_PANE"), m_account.harness ? QString() : m_id},
         {QByteArrayLiteral("KONVOY_DIR"), m_folder},
         {QByteArrayLiteral("KONVOY_SHELL"), shell},
         // The shell that stays after a program tells with KONVOY_ENDED that it ended. Set
@@ -921,12 +923,20 @@ void Pane::focusTerminal()
 
 QString Pane::place() const
 {
-    return isProgram() ? m_account.name : Config::collapseHome(m_folder);
+    return hasFolder() ? Config::collapseHome(m_folder) : m_account.name;
 }
 
 QString Pane::agentName() const
 {
-    return isProgram() ? m_account.name : QStringLiteral("Claude");
+    return m_account.harness ? m_account.harness->name : isProgram() ? m_account.name : QStringLiteral("Claude");
+}
+
+QString Pane::shownTitle() const
+{
+    if (!m_account.harness) {
+        return m_title;
+    }
+    return m_title.isEmpty() ? m_account.harness->name : m_account.harness->name + QStringLiteral(" · ") + m_title;
 }
 
 void Pane::watchClaude()

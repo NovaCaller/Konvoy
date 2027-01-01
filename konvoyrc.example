@@ -25,6 +25,24 @@ ConfigDir=~/.claude
 # Command=CLAUDE_CONFIG_DIR=~/.claude-work claude
 # ConfigDir=~/.claude-work
 
+# Optional: other coding agents than Claude Code, listed under Harnesses and
+# each with a group [Harness <key>]. The new pane dialog then asks which one the
+# pane runs. A harness brings its own login: of the account it gets only the key
+# and Value (see docs/design.md, "Harnesses").
+#   Name       shown in the new pane dialog and in front of the pane's title
+#   Command    what the pane's shell runs
+#   Value.A    optional, a text the harness gets for account A as
+#              $KONVOY_ACCOUNT_VALUE; $KONVOY_ACCOUNT is the account's key
+# Harness=<key> under [General], or in an account's group for that account, makes
+# new panes start with it. Harness=claude stands for Claude Code.
+#
+# Harnesses=<key>
+#
+# [Harness <key>]
+# Name=<name>
+# Command=<command> --profile "$KONVOY_ACCOUNT_VALUE"
+# Value.A=<profile>
+
 # Optional: other terminal programs that get a pane, listed under
 # Programs and each with a group [Program <key>]. Their keys must differ from
 # the accounts'. The new pane dialog shows them in their own row; they need no

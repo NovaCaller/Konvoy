@@ -68,6 +68,7 @@ public:
     QString folder() const;
     QString sessionId() const; // empty for a new chat
     bool isProgram() const;
+    QString harnessKey() const; // Config::claudeKey() for Claude Code
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
@@ -77,6 +78,7 @@ private:
     void togglePin(const QString &folder);
     void updateOk();
     void fillChats();
+    void selectHarness();
 
     Config *m_config;
     QButtonGroup *m_accounts;
@@ -84,6 +86,8 @@ private:
     QLineEdit *m_path;
     QComboBox *m_chats;
     QTimer *m_chatsTimer;
+    QComboBox *m_harness = nullptr; // only when the config lists harnesses
+    bool m_harnessPicked = false;   // by hand, so another account does not change it
     QStringList m_openSessions;
     QDialogButtonBox *m_buttons;
     QList<QWidget *> m_folderParts; // greyed out while a program is chosen

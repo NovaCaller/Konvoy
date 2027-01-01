@@ -201,6 +201,7 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
     connect(m_accounts, &QButtonGroup::buttonToggled, this, [this](QAbstractButton *, bool checked) {
         // At once: Open must not continue the last account's chat with this one.
         if (checked) {
+            selectHarness();
             fillChats();
         }
     });
@@ -255,6 +256,25 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
     connect(m_chatsTimer, &QTimer::timeout, this, &NewPaneDialog::fillChats);
     connect(m_path, &QLineEdit::textChanged, m_chatsTimer, qOverload<>(&QTimer::start));
 
+    // Claude Code or another harness, only a choice when the config lists one.
+    if (!config->harnesses().isEmpty()) {
+        layout->addSpacing(6);
+        auto *harnessLabel = sectionLabel(QStringLiteral("Harness"), this);
+        layout->addWidget(harnessLabel);
+        m_harness = new QComboBox(this);
+        m_harness->addItem(QStringLiteral("Claude Code"), Config::claudeKey());
+        for (const Harness &harness : config->harnesses()) {
+            m_harness->addItem(harness.name, harness.key);
+        }
+        layout->addWidget(m_harness);
+        m_folderParts.append({harnessLabel, m_harness});
+        selectHarness();
+        connect(m_harness, &QComboBox::currentIndexChanged, this, &NewPaneDialog::fillChats);
+        connect(m_harness, &QComboBox::activated, this, [this] {
+            m_harnessPicked = true;
+        });
+    }
+
     m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     m_buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Open"));
     layout->addWidget(m_buttons);
@@ -285,6 +305,22 @@ bool NewPaneDialog::isProgram() const
     return button && button->account().program;
 }
 
+QString NewPaneDialog::harnessKey() const
+{
+    return m_harness ? m_harness->currentData().toString() : Config::claudeKey();
+}
+
+void NewPaneDialog::selectHarness()
+{
+    if (!m_harness || m_harnessPicked) {
+        return;
+    }
+    auto *button = qobject_cast<AccountButton *>(m_accounts->checkedButton());
+    const Harness *harness = m_config->defaultHarness(button ? button->account() : Account());
+    const QSignalBlocker blocker(m_harness);
+    m_harness->setCurrentIndex(m_harness->findData(harness ? harness->key : Config::claudeKey()));
+}
+
 QString NewPaneDialog::sessionId() const
 {
     return m_chats->currentData().toString();
@@ -306,7 +342,7 @@ void NewPaneDialog::fillChats()
     m_chats->clear();
     m_chats->addItem(QIcon::fromTheme(QStringLiteral("document-new")), QStringLiteral("New chat"));
     const QString f = folder();
-    if (f.isEmpty()) {
+    if (f.isEmpty() || m_config->harness(harnessKey())) {
         return;
     }
     auto *model = qobject_cast<QStandardItemModel *>(m_chats->model());

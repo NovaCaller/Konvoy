@@ -67,8 +67,8 @@ bool stopped(PaneState state)
 
 QString describe(const Pane *pane)
 {
-    const QString title = pane->title().isEmpty() ? QString() : QStringLiteral(" · ") + pane->title();
-    if (pane->isProgram()) {
+    const QString title = pane->shownTitle().isEmpty() ? QString() : QStringLiteral(" · ") + pane->shownTitle();
+    if (!pane->hasFolder()) {
         return pane->place() + title;
     }
     return QStringLiteral("%1 · %2%3").arg(pane->account().name, Config::collapseHome(pane->folder()), title);
@@ -245,10 +245,10 @@ void MainWindow::newPane()
         }
         return;
     }
-    openPane(dialog.accountKey(), dialog.folder(), dialog.sessionId());
+    openPane(dialog.accountKey(), dialog.folder(), dialog.sessionId(), dialog.harnessKey());
 }
 
-Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, const QString &resumeSession)
+Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, const QString &resumeSession, const QString &harnessKey)
 {
     const Account *account = m_config->account(accountKey);
     if (!account) {
@@ -260,7 +260,8 @@ Pane *MainWindow::openPane(const QString &accountKey, const QString &folder, con
     if (!account->program) {
         m_config->addRecentFolder(dir);
     }
-    auto *pane = new Pane(m_config, *account, dir, resumeSession, m_grid);
+    const Harness *harness = account->program ? nullptr : harnessKey.isEmpty() ? m_config->defaultHarness(*account) : m_config->harness(harnessKey);
+    auto *pane = new Pane(m_config, harness ? Config::runWith(*account, *harness) : *account, dir, resumeSession, m_grid);
     adoptPane(pane);
     return pane;
 }
@@ -524,10 +525,10 @@ void MainWindow::notify(Pane *pane)
         : state == PaneState::Question                   ? QStringLiteral("question")
                                                          : QStringLiteral("done");
     auto *n = new KNotification(event, KNotification::CloseOnTimeout);
-    n->setTitle(pane->isProgram() ? pane->place() : QStringLiteral("%1 · %2").arg(pane->account().key, QDir(pane->folder()).dirName()));
+    n->setTitle(pane->hasFolder() ? QStringLiteral("%1 · %2").arg(pane->account().key, QDir(pane->folder()).dirName()) : pane->place());
     QString text = Theme::stateText(state);
-    if (!pane->title().isEmpty()) {
-        text += QStringLiteral(" · ") + pane->title();
+    if (!pane->shownTitle().isEmpty()) {
+        text += QStringLiteral(" · ") + pane->shownTitle();
     }
     n->setText(text);
     n->setIconName(QStringLiteral("io.github.tobias2909.konvoy"));
@@ -722,6 +723,9 @@ void MainWindow::saveSession()
         g.writeEntry("Folder", Config::collapseHome(panes.at(i)->folder()));
         g.writeEntry("Session", panes.at(i)->sessionId());
         g.writeEntry("Minimized", panes.at(i)->isMinimized());
+        if (!panes.at(i)->harnessKey().isEmpty()) {
+            g.writeEntry("Harness", panes.at(i)->harnessKey());
+        }
     }
     state->sync();
 }
@@ -748,7 +752,14 @@ void MainWindow::restoreSession()
         if (folder.isEmpty()) {
             continue;
         }
-        Pane *pane = openPane(key, folder, g.readEntry("Session", QString()));
+        const QString harness = g.readEntry("Harness", Config::claudeKey());
+        QString session = g.readEntry("Session", QString());
+        if (harness != Config::claudeKey() && !m_config->harness(harness)) {
+            // Gone from the config too: Claude Code runs, which cannot continue its chat.
+            qWarning("konvoy: no harness %s, Claude Code runs instead", qPrintable(harness));
+            session.clear();
+        }
+        Pane *pane = openPane(key, folder, session, harness);
         if (pane && g.readEntry("Minimized", false)) {
             m_grid->setMinimized(pane, true);
         }

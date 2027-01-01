@@ -19,6 +19,14 @@ const QList<QColor> &palette()
 constexpr int maxRecentFolders = 12;
 }
 
+QList<QPair<QByteArray, QString>> Account::harnessVariables() const
+{
+    if (!harness) {
+        return {};
+    }
+    return {{QByteArrayLiteral("KONVOY_ACCOUNT"), key}, {QByteArrayLiteral("KONVOY_ACCOUNT_VALUE"), harness->values.value(key)}};
+}
+
 Config::Config(const QString &file)
 {
     m_config = file.isEmpty() ? KSharedConfig::openConfig(QStringLiteral("konvoyrc"))

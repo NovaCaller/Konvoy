@@ -24,8 +24,8 @@ public:
     ~MainWindow() override;
 
     // Opens a pane without the dialog (command line --open, restore). With a session id
-    // the pane continues that chat.
-    Pane *openPane(const QString &accountKey, const QString &folder, const QString &resumeSession = QString());
+    // the pane continues that chat. Without a harness key it runs what the config says.
+    Pane *openPane(const QString &accountKey, const QString &folder, const QString &resumeSession = QString(), const QString &harnessKey = QString());
     // Reopens the panes of the last run with their layout and continues their chats.
     void restoreSession();
 
