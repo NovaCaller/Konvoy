@@ -154,6 +154,9 @@ def main():
             if input("  Write this? [y/N] ").strip().lower() not in ("y", "yes"):
                 print("  Nothing written.")
                 continue
+            # A running Claude Code may have changed the file during the question.
+            now = load(path)
+            after = with_ours(now, a.hook) if a.action == "install" else without_ours(now)
         try:
             save(path, after)
         except OSError as e:
