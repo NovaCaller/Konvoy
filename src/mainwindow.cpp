@@ -321,9 +321,9 @@ void MainWindow::closePane(Pane *pane)
         // Its shell may end behind the question and take the pane with it.
         const QPointer<Pane> still(pane);
         const PaneState state = pane->state();
-        const QString doing = state == PaneState::Working  ? QStringLiteral("Claude is working")
+        const QString doing = state == PaneState::Working  ? pane->agentName() + QStringLiteral(" is working")
             : state == PaneState::Background               ? QStringLiteral("Background tasks still run")
-                                                           : QStringLiteral("Claude is waiting for you");
+                                                           : pane->agentName() + QStringLiteral(" is waiting for you");
         const auto answer = QMessageBox::question(this,
                                                   QStringLiteral("Close pane"),
                                                   QStringLiteral("%1 in this pane:\n\n%2\n\nClose it anyway?").arg(doing, describe(pane)),
@@ -610,16 +610,21 @@ void MainWindow::panesChanged()
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     QStringList running;
+    QStringList agents;
     for (const Pane *pane : m_grid->panes()) {
         if (pane->isBusy()) {
             running.append(QStringLiteral("• ") + describe(pane));
+            if (!agents.contains(pane->agentName())) {
+                agents.append(pane->agentName());
+            }
         }
     }
     if (!running.isEmpty()) {
         const auto answer = QMessageBox::warning(this,
                                                  QStringLiteral("Close Konvoy"),
-                                                 QStringLiteral("Claude is working, waiting for you or running background tasks in %1:\n\n%2\n\nClose Konvoy anyway?")
-                                                     .arg(running.size() == 1 ? QStringLiteral("1 pane") : QStringLiteral("%1 panes").arg(running.size()),
+                                                 QStringLiteral("%1 is working, waiting for you or running background tasks in %2:\n\n%3\n\nClose Konvoy anyway?")
+                                                     .arg(agents.join(QStringLiteral(" or ")),
+                                                          running.size() == 1 ? QStringLiteral("1 pane") : QStringLiteral("%1 panes").arg(running.size()),
                                                           running.join(QLatin1Char('\n'))),
                                                  QMessageBox::Close | QMessageBox::Cancel,
                                                  QMessageBox::Cancel);

@@ -906,6 +906,11 @@ QString Pane::place() const
     return isProgram() ? m_account.name : Config::collapseHome(m_folder);
 }
 
+QString Pane::agentName() const
+{
+    return isProgram() ? m_account.name : QStringLiteral("Claude");
+}
+
 void Pane::watchClaude()
 {
     if (!m_terminal) {
