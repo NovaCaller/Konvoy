@@ -85,6 +85,21 @@ QString readEnvironmentVariable(qint64 pid, const QByteArray &name)
     return QString();
 }
 
+// The process in front in the terminal of a pane's shell, 0 once that shell has ended.
+// Konsole must not be asked for it: when a shell ends, Konsole drops its session a moment
+// before the terminal goes, and a question about its processes crashes in between.
+qint64 foregroundProcess(qint64 shell)
+{
+    QFile f(QStringLiteral("/proc/%1/stat").arg(shell));
+    if (!f.open(QIODevice::ReadOnly)) {
+        return 0;
+    }
+    const QByteArray stat = f.readAll();
+    const QList<QByteArray> rest = stat.mid(stat.lastIndexOf(')') + 2).split(' ');
+    // The shell is a child of Konvoy. A later process with the same number is not.
+    return rest.value(1).toLongLong() == QCoreApplication::applicationPid() ? rest.value(5).toLongLong() : 0;
+}
+
 // Tasks Claude runs for itself, not for the user, do not keep a pane busy.
 QStringList userTasks(const QString &field)
 {
@@ -513,10 +528,10 @@ void Pane::adoptSession()
     // Each embedded Konsole session is a D-Bus object of this process. Its path is in
     // the shell's environment. Through it the tab title follows the title the program
     // sets (Claude's chat title) instead of Konsole's "folder : process" format.
-    const int pid = m_terminal->terminalProcessId();
-    m_sessionPath = readEnvironmentVariable(pid, "KONSOLE_DBUS_SESSION");
+    m_shellPid = m_terminal->terminalProcessId();
+    m_sessionPath = readEnvironmentVariable(m_shellPid, "KONSOLE_DBUS_SESSION");
     if (m_sessionPath.isEmpty()) {
-        qWarning("konvoy: no Konsole session found for pid %d", pid);
+        qWarning("konvoy: no Konsole session found for pid %d", m_shellPid);
         return;
     }
     QDBusInterface session(QDBusConnection::sessionBus().baseService(), m_sessionPath, QStringLiteral("org.kde.konsole.Session"));
@@ -893,7 +908,7 @@ void Pane::watchClaude()
     }
     const bool hadClaude = m_titleSeen || m_hookState != PaneState::Starting;
     QHash<qint64, QString> names;
-    const QList<qint64> pids = descendants(m_terminal->terminalProcessId(), &names);
+    const QList<qint64> pids = foregroundProcess(m_shellPid) > 0 ? descendants(m_shellPid, &names) : QList<qint64>();
     for (qint64 pid : pids) {
         if (names.value(pid) != QLatin1String("claude")) {
             continue;
@@ -921,7 +936,8 @@ void Pane::watchProgram()
     // The program runs in the foreground of the pane's shell. Once it has run, the
     // shell back in the foreground means it ended: the pane shows exited and offers
     // a restart.
-    if (m_terminal->foregroundProcessId() > 0) {
+    const qint64 front = foregroundProcess(m_shellPid);
+    if (front > 0 && front != m_shellPid) {
         m_programSeen = true;
         if (m_exited) {
             m_exited = false;
@@ -955,25 +971,6 @@ void Pane::checkBackground()
     m_backgroundTasks.clear();
     m_hookState = PaneState::Done;
     recompute();
-}
-
-bool Pane::claudeRunning() const
-{
-    if (!m_terminal) {
-        return false;
-    }
-    const int shellPid = m_terminal->terminalProcessId();
-    if (shellPid <= 0) {
-        return false;
-    }
-    QHash<qint64, QString> names;
-    const QList<qint64> pids = descendants(shellPid, &names);
-    for (qint64 pid : pids) {
-        if (names.value(pid) == QLatin1String("claude")) {
-            return true;
-        }
-    }
-    return false;
 }
 
 void Pane::onOverrideShortcut(QKeyEvent *event, bool &override)

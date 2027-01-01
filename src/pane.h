@@ -92,9 +92,6 @@ public:
     void focusTerminal();
     void refreshHeader();
 
-    // True while a claude process runs somewhere below the pane's shell.
-    bool claudeRunning() const;
-
 Q_SIGNALS:
     void changed(Pane *pane);
     // Account or chat changed: what a restart needs to continue this pane.
@@ -148,6 +145,7 @@ private:
     QPointer<KParts::ReadOnlyPart> m_part;
     TerminalInterface *m_terminal = nullptr;
     QString m_sessionPath; // D-Bus path of the Konsole session inside this process
+    int m_shellPid = 0;     // the terminal's own process
     qint64 m_claudePid = 0; // the claude process last seen in this pane
     QString m_sessionId;
 
