@@ -64,6 +64,7 @@ under `Harnesses`, each with a group `[Harness <key>]`:
 |---|---|
 | `Name` | shown in the new pane dialog and in front of the pane's title |
 | `Command` | what the pane's shell runs |
+| `Resume` | optional, the command that continues the chat `{id}` |
 | `Value.<account>` | optional text for that account, such as a profile |
 
 The new pane dialog then offers them next to Claude Code, for every account.
@@ -83,6 +84,12 @@ that is taken is left out with a warning on stderr.
 `Value`, never its Claude login: the account's command and config dir do not
 reach it. Variables you set yourself, such as `ANTHROPIC_API_KEY`, reach a
 harness as they reach any program you start.
+
+Restart and the next start of Konvoy run `Resume` with the id of the pane's last
+chat, which the harness reports (see below). Without `Resume` or an id they run
+`Command`. An id may have up to 128 letters, digits, `_` and `-` and starts with
+a letter or digit; with any other the harness starts a new chat, since the id
+goes into a shell command.
 
 ### Events
 
@@ -112,6 +119,31 @@ and a space in front of its text. After the first event the symbol says no more
 than whether it spins: one that did and stands still ends the turn too, one that
 never does changes nothing, and `?` no longer counts. A symbol that spins always
 shows working, so it has to stand still while the harness waits for you.
+
+### Adding a harness
+
+Nothing in Konvoy changes for it.
+
+1. List it in `konvoyrc` and restart Konvoy. This alone lets every account's new
+   panes run it. If it sets a title with the symbols a program uses (see
+   "Programs"), the pane shows its states too.
+
+   ```ini
+   [General]
+   Harnesses=<key>
+
+   [Harness <key>]
+   Name=<name>
+   Command=<command>
+   ```
+2. Have a hook or plugin of it add events, for permissions, questions and
+   background tasks. Outside Konvoy `KONVOY_EVENTS` is unset.
+
+   ```sh
+   [ -f "$KONVOY_EVENTS" ] && printf '%s\t%s\t%s\n' "$(date +%s.%N)" Stop "$id" >>"$KONVOY_EVENTS"
+   ```
+3. Once `SessionStart` reports the chat's id, `Resume=<command> --resume {id}`, or
+   what it has for that, lets Restart and the next start of Konvoy continue it.
 
 ## Programs
 

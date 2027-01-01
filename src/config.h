@@ -15,7 +15,10 @@ struct Harness {
     QString key; // its name in the config and in the saved layout
     QString name;
     QString command;                // run by the pane's shell
+    QString resume;                 // the same, but continues the chat "{id}"; empty: it cannot
     QHash<QString, QString> values; // what it gets to know about an account, by account key
+    // Ids end up in a shell command line, so only letters, digits, _ and - pass.
+    static bool isChatId(const QString &id);
 };
 
 struct Account {

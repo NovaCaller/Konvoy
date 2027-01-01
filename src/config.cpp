@@ -3,6 +3,7 @@
 #include <KConfigGroup>
 #include <QDir>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QStandardPaths>
 
 namespace
@@ -17,6 +18,12 @@ const QList<QColor> &palette()
 }
 
 constexpr int maxRecentFolders = 12;
+}
+
+bool Harness::isChatId(const QString &id)
+{
+    static const QRegularExpression word(QStringLiteral("^[0-9A-Za-z][0-9A-Za-z_-]{0,127}\\z"));
+    return word.match(id).hasMatch();
 }
 
 QList<QPair<QByteArray, QString>> Account::harnessVariables() const
@@ -98,6 +105,11 @@ void Config::loadHarnesses()
         h.key = key;
         h.name = g.readEntry("Name", key);
         h.command = g.readEntry("Command", QString());
+        h.resume = g.readEntry("Resume", QString());
+        if (!h.resume.isEmpty() && !h.resume.contains(QLatin1String("{id}"))) {
+            qWarning("konvoy: Resume of harness %s has no {id}, its chats start anew", qPrintable(key));
+            h.resume.clear();
+        }
         for (const Account &a : std::as_const(m_accounts)) {
             h.values.insert(a.key, g.readEntry(QStringLiteral("Value.") + a.key, QString()));
         }

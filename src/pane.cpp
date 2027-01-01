@@ -221,8 +221,11 @@ protected:
 
 const QString Pane::mimeType = QStringLiteral("application/x-konvoy-pane");
 
-bool Pane::isSessionId(const QString &id)
+bool Pane::isSessionId(const QString &id) const
 {
+    if (isProgram()) {
+        return m_account.harness && Harness::isChatId(id);
+    }
     // Ids end up in a shell command line, so only the uuid characters pass.
     static const QRegularExpression uuid(QStringLiteral("^[0-9a-fA-F-]{8,64}$"));
     return uuid.match(id).hasMatch();
@@ -506,13 +509,21 @@ void Pane::releaseReservedShortcuts()
     }
 }
 
+// What the pane's shell runs to start the account, continuing the pane's chat if there is one.
+QString Pane::launchCommand() const
+{
+    if (!isSessionId(m_sessionId)) {
+        return m_account.command;
+    }
+    if (!m_account.harness) {
+        return m_account.command + QStringLiteral(" --resume ") + m_sessionId;
+    }
+    return m_account.harness->resume.isEmpty() ? m_account.command : QString(m_account.harness->resume).replace(QLatin1String("{id}"), m_sessionId);
+}
+
 void Pane::start(const QString &shell, const QString &resumeSession)
 {
-    QString command = m_account.command;
-    if (!resumeSession.isEmpty() && !isProgram()) {
-        command += QStringLiteral(" --resume ") + resumeSession;
-        m_sessionId = resumeSession;
-    }
+    m_sessionId = resumeSession;
     // Konsole expands $VARIABLES in a program's arguments with Konvoy's own
     // environment, so the pane's settings travel as environment variables to a
     // helper that takes no arguments. The helper starts the account command in an
@@ -527,7 +538,7 @@ void Pane::start(const QString &shell, const QString &resumeSession)
         {QByteArrayLiteral("KONVOY_SHELL"), shell},
         // The shell that stays after a program tells with KONVOY_ENDED that it ended. Set
         // with env, because not every shell has export.
-        {QByteArrayLiteral("KONVOY_COMMAND"), isProgram() ? command + QStringLiteral("; exec env KONVOY_ENDED=%1 \"$KONVOY_SHELL\" -i").arg(m_id) : command},
+        {QByteArrayLiteral("KONVOY_COMMAND"), isProgram() ? launchCommand() + QStringLiteral("; exec env KONVOY_ENDED=%1 \"$KONVOY_SHELL\" -i").arg(m_id) : launchCommand()},
     };
     if (m_account.harness) {
         vars.append({QByteArrayLiteral("KONVOY_EVENTS"), m_eventFile});
@@ -846,11 +857,7 @@ void Pane::typeCommand()
         return;
     }
     m_restartUntil = 0;
-    QString command = m_account.command;
-    if (!m_sessionId.isEmpty() && !isProgram()) {
-        command += QStringLiteral(" --resume ") + m_sessionId;
-    }
-    m_terminal->sendInput(command + QLatin1Char('\n'));
+    m_terminal->sendInput(launchCommand() + QLatin1Char('\n'));
 }
 
 bool Pane::canRestart() const

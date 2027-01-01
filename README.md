@@ -39,8 +39,8 @@ the background and one is still at work.*
   their title the way Claude Code does
 * A session can run another coding agent than Claude Code. Listed in your
   config, it can be chosen in the new pane dialog for any account and keeps
-  its folder, states and place. It brings its own login: of the account it gets
-  only the letter and a text you choose
+  its folder, states, place and chat. It brings its own login: of the account
+  it gets only the letter and a text you choose
 * A program can have a block of its own in the sidebar: one line about its
   state and a few buttons, both from a command it names in your config
 * The 5 hour and 7 day usage of every account with its reset times. A click on

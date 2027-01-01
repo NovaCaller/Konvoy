@@ -31,6 +31,8 @@ ConfigDir=~/.claude
 # and Value (see docs/design.md, "Harnesses").
 #   Name       shown in the new pane dialog and in front of the pane's title
 #   Command    what the pane's shell runs
+#   Resume     optional, the command that continues the chat {id}, for Restart and
+#              after a restart of Konvoy
 #   Value.A    optional, a text the harness gets for account A as
 #              $KONVOY_ACCOUNT_VALUE; $KONVOY_ACCOUNT is the account's key
 # Harness=<key> under [General], or in an account's group for that account, makes
@@ -41,6 +43,7 @@ ConfigDir=~/.claude
 # [Harness <key>]
 # Name=<name>
 # Command=<command> --profile "$KONVOY_ACCOUNT_VALUE"
+# Resume=<command> --profile "$KONVOY_ACCOUNT_VALUE" --resume {id}
 # Value.A=<profile>
 
 # Optional: other terminal programs that get a pane, listed under

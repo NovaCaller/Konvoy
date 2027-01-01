@@ -58,7 +58,6 @@ public:
 
     // Drag and drop of a header carries the pane id in this format.
     static const QString mimeType;
-    static bool isSessionId(const QString &id);
     ~Pane() override;
 
     QString id() const { return m_id; }
@@ -123,6 +122,8 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+    bool isSessionId(const QString &id) const;
+    QString launchCommand() const;
     void typeCommand();
     void start(const QString &shell, const QString &resumeSession);
     void setAccount(const Account &account);
