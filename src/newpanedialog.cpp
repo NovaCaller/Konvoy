@@ -199,8 +199,9 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
     }
     connect(m_accounts, &QButtonGroup::buttonToggled, this, &NewPaneDialog::updateOk);
     connect(m_accounts, &QButtonGroup::buttonToggled, this, [this](QAbstractButton *, bool checked) {
+        // At once: Open must not continue the last account's chat with this one.
         if (checked) {
-            m_chatsTimer->start();
+            fillChats();
         }
     });
 
@@ -238,7 +239,8 @@ NewPaneDialog::NewPaneDialog(Config *config, const UsageModel *usage, const QStr
         }
     });
 
-    // The chats of the folder, read again shortly after the folder or account changes.
+    // The chats of the folder, read again shortly after the folder changes and at once
+    // when the account does.
     layout->addSpacing(6);
     auto *chatLabel = sectionLabel(QStringLiteral("Conversation"), this);
     layout->addWidget(chatLabel);
@@ -290,6 +292,7 @@ QString NewPaneDialog::sessionId() const
 
 void NewPaneDialog::fillChats()
 {
+    m_chatsTimer->stop();
     // Before an account is chosen the chats of all accounts count; after that only
     // the ones that account can continue.
     QStringList dirs;
