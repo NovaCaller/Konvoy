@@ -117,6 +117,7 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+    void typeCommand();
     void start(const QString &shell, const QString &resumeSession);
     void setAccount(const Account &account);
     void releaseReservedShortcuts();
@@ -167,5 +168,6 @@ private:
     qint64 m_answerKeyAt = 0;
     QStringList m_backgroundTasks;
     int m_quietChecks = 0;       // checks in a row without a background shell
+    qint64 m_restartUntil = 0;   // how long a click on Restart still waits for the shell
     bool m_programSeen = false;  // a program pane's program has run
 };

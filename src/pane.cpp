@@ -812,15 +812,31 @@ void Pane::markSeen()
 
 void Pane::restartClaude()
 {
-    if (!m_terminal || m_state != PaneState::Exited) {
+    if (m_state != PaneState::Exited) {
         return;
     }
+    m_restartUntil = QDateTime::currentMSecsSinceEpoch() + 10000;
+    typeCommand();
+    focusTerminal();
+}
+
+void Pane::typeCommand()
+{
+    if (!m_terminal || QDateTime::currentMSecsSinceEpoch() >= m_restartUntil) {
+        return;
+    }
+    // Only into a shell. Claude may still be ending, or the shell still starting. If Shell
+    // is a script that runs the real shell, that shell is in front, not the script.
+    if (!isShell(foregroundProcess(m_shellPid))) {
+        QTimer::singleShot(200, this, &Pane::typeCommand);
+        return;
+    }
+    m_restartUntil = 0;
     QString command = m_account.command;
     if (!m_sessionId.isEmpty() && !isProgram()) {
         command += QStringLiteral(" --resume ") + m_sessionId;
     }
     m_terminal->sendInput(command + QLatin1Char('\n'));
-    focusTerminal();
 }
 
 bool Pane::canRestart() const

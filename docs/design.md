@@ -278,7 +278,9 @@ A dialog hook older than the last start of work is ignored, it was answered.
 A pane that finishes while it has focus in the active window goes straight
 to idle. A pane that shows `exited` offers a Restart button in its header,
 which starts the account command again with `--resume` and the last session
-id.
+id. The button types it into the shell, so it waits up to 10 seconds for the
+shell to be in front. It knows a shell by the job control signals it ignores;
+a program that ignores them too gets the command typed into it.
 
 ### Hooks setup
 
