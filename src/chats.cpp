@@ -77,7 +77,7 @@ QList<Chat> recent(const QStringList &configDirs, const QString &folder, int max
     }
     QList<Chat> chats;
     QSet<QString> seen;
-    static const QRegularExpression uuid(QStringLiteral("^[0-9a-fA-F-]{8,64}$"));
+    static const QRegularExpression uuid(QStringLiteral("^[0-9a-fA-F][0-9a-fA-F-]{7,63}\\z"));
     for (const QString &root : std::as_const(roots)) {
         const QDir dir(root + QLatin1Char('/') + projectFolderName(folder));
         const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.jsonl")}, QDir::Files, QDir::Time);

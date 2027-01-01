@@ -237,7 +237,7 @@ const QString Pane::mimeType = QStringLiteral("application/x-konvoy-pane");
 bool Pane::isSessionId(const QString &id)
 {
     // Ids end up in a shell command line, so only the uuid characters pass.
-    static const QRegularExpression uuid(QStringLiteral("^[0-9a-fA-F-]{8,64}$"));
+    static const QRegularExpression uuid(QStringLiteral("^[0-9a-fA-F][0-9a-fA-F-]{7,63}\\z"));
     return uuid.match(id).hasMatch();
 }
 
