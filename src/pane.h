@@ -144,7 +144,6 @@ private:
     QWidget *m_dropOverlay = nullptr;
     QPointer<KParts::ReadOnlyPart> m_part;
     TerminalInterface *m_terminal = nullptr;
-    QString m_sessionPath; // D-Bus path of the Konsole session inside this process
     int m_shellPid = 0;     // the terminal's own process
     qint64 m_claudePid = 0; // the claude process last seen in this pane
     QString m_sessionId;

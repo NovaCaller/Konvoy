@@ -538,18 +538,23 @@ void Pane::start(const QString &shell, const QString &resumeSession)
 
 void Pane::adoptSession()
 {
-    // Each embedded Konsole session is a D-Bus object of this process. Its path is in
-    // the shell's environment. Through it the tab title follows the title the program
+    // Each embedded Konsole session is a D-Bus object of this process. The one with the
+    // pane's shell is this pane's. Through it the tab title follows the title the program
     // sets (Claude's chat title) instead of Konsole's "folder : process" format.
     m_shellPid = m_terminal->terminalProcessId();
-    m_sessionPath = readEnvironmentVariable(m_shellPid, "KONSOLE_DBUS_SESSION");
-    if (m_sessionPath.isEmpty()) {
-        qWarning("konvoy: no Konsole session found for pid %d", m_shellPid);
-        return;
+    const QString service = QDBusConnection::sessionBus().baseService();
+    QDBusInterface sessions(service, QStringLiteral("/Sessions"), QStringLiteral("org.freedesktop.DBus.Introspectable"));
+    const QString list = sessions.call(QStringLiteral("Introspect")).arguments().value(0).toString();
+    static const QRegularExpression node(QStringLiteral("<node name=\"(\\d+)\""));
+    for (const QRegularExpressionMatch &match : node.globalMatch(list)) {
+        QDBusInterface session(service, QStringLiteral("/Sessions/") + match.captured(1), QStringLiteral("org.kde.konsole.Session"));
+        if (session.call(QStringLiteral("processId")).arguments().value(0).toInt() == m_shellPid) {
+            session.call(QStringLiteral("setTabTitleFormat"), 0, QStringLiteral("%w"));
+            session.call(QStringLiteral("setTabTitleFormat"), 1, QStringLiteral("%w"));
+            return;
+        }
     }
-    QDBusInterface session(QDBusConnection::sessionBus().baseService(), m_sessionPath, QStringLiteral("org.kde.konsole.Session"));
-    session.call(QStringLiteral("setTabTitleFormat"), 0, QStringLiteral("%w"));
-    session.call(QStringLiteral("setTabTitleFormat"), 1, QStringLiteral("%w"));
+    qWarning("konvoy: no Konsole session found for pid %d", m_shellPid);
 }
 
 void Pane::setCaption(const QString &caption)
