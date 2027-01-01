@@ -68,6 +68,8 @@ public:
     bool isProgram() const { return m_account.program; }
     // What the header and the card name the pane by: the folder, or the program's name.
     QString place() const;
+    // Who works in the pane: Claude, or the program by its name.
+    QString agentName() const;
     QString title() const { return m_title; }
     PaneState state() const { return m_state; }
     qint64 stateSince() const { return m_stateSince; }
