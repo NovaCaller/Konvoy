@@ -529,7 +529,8 @@ void MainWindow::notify(Pane *pane)
     if (!pane->title().isEmpty()) {
         text += QStringLiteral(" · ") + pane->title();
     }
-    n->setText(text);
+    // Unlike the title, the text may have markup.
+    n->setText(text.toHtmlEscaped());
     n->setIconName(QStringLiteral("io.github.tobias2909.konvoy"));
     KNotificationAction *show = n->addDefaultAction(QStringLiteral("Show"));
     QPointer<Pane> target(pane);
