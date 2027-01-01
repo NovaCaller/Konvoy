@@ -46,6 +46,19 @@ QString stripStatusGlyph(const QString &caption)
     return caption.trimmed().remove(glyph);
 }
 
+// The spinner repaints the title many times a second. One of 100,000 characters can take
+// longer to lay out than that, and the window hangs.
+QString shortTitle(const QString &title)
+{
+    constexpr int most = 300;
+    if (title.size() <= most) {
+        return title;
+    }
+    // Not between the two halves of a character such as an emoji.
+    const int cut = title.at(most - 1).isHighSurrogate() ? most - 1 : most;
+    return title.left(cut) + QChar(0x2026);
+}
+
 // Written at every start, so it always matches this Konvoy.
 QString paneHelperPath()
 {
@@ -603,8 +616,9 @@ void Pane::setCaption(const QString &caption)
         m_seen = false;
     }
     m_animating = animating;
-    if (title != m_title) {
-        m_title = title;
+    const QString shown = shortTitle(title);
+    if (shown != m_title) {
+        m_title = shown;
         m_header->update();
         Q_EMIT changed(this);
     }
