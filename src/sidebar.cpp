@@ -359,7 +359,7 @@ bool CardList::event(QEvent *event)
         if (i >= 0 && m_dragged < 0) {
             const QString hint = m_panes.at(i)->isMinimized() ? QStringLiteral("Minimized: a click brings it back. Press and hold to move it. Middle click closes it.")
                                                                : QStringLiteral("Press and hold to move it. Middle click closes it.");
-            QToolTip::showText(help->globalPos(), paneTooltip(m_panes.at(i), hint), this);
+            QToolTip::showText(help->globalPos(), Theme::plainTip(paneTooltip(m_panes.at(i), hint)), this);
         } else {
             QToolTip::hideText();
         }
@@ -491,7 +491,7 @@ bool PaneStrip::event(QEvent *event)
         if (i >= 0) {
             const QString hint = m_panes.at(i)->isMinimized() ? QStringLiteral("Minimized: a click brings it back. Middle click closes it.")
                                                                : QStringLiteral("Middle click closes it.");
-            QToolTip::showText(help->globalPos(), paneTooltip(m_panes.at(i), hint), this);
+            QToolTip::showText(help->globalPos(), Theme::plainTip(paneTooltip(m_panes.at(i), hint)), this);
         } else if (help->pos().y() >= top - 6) {
             const int k = qBound(0, int((help->pos().y() - top) / stripUsageRow), int(m_config->accounts().size()) - 1);
             const Account &account = m_config->accounts().at(k);

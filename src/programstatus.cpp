@@ -162,7 +162,7 @@ void ProgramStatusBlock::apply(const QJsonObject &status)
 {
     m_state = status.value(QStringLiteral("state")).toString(QStringLiteral("off"));
     m_text = status.value(QStringLiteral("text")).toString();
-    setToolTip(status.value(QStringLiteral("tip")).toString());
+    setToolTip(Theme::plainTip(status.value(QStringLiteral("tip")).toString()));
     QList<Button> buttons;
     for (const QJsonValue &v : status.value(QStringLiteral("buttons")).toArray()) {
         const QJsonObject o = v.toObject();
@@ -182,7 +182,7 @@ void ProgramStatusBlock::fail(const QString &why)
 {
     m_state = QStringLiteral("warn");
     m_text = QStringLiteral("no status");
-    setToolTip(QStringLiteral("%1's status command failed: %2\n%3").arg(m_program.name, why, m_program.status));
+    setToolTip(Theme::plainTip(QStringLiteral("%1's status command failed: %2\n%3").arg(m_program.name, why, m_program.status)));
     m_buttons.clear();
     placeButtons();
     update();
@@ -217,7 +217,7 @@ void ProgramStatusBlock::placeButtons()
         }
         const Button &b = m_buttons.at(i);
         tool->setIcon(QIcon::fromTheme(b.icon, QIcon::fromTheme(QStringLiteral("system-run"))));
-        tool->setToolTip(b.tip);
+        tool->setToolTip(Theme::plainTip(b.tip));
         tool->setEnabled(b.enabled);
         tool->move(width() - 6 - buttonWidth * (m_buttons.size() - i), 3);
         tool->show();

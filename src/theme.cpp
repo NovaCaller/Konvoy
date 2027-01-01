@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QPainterPath>
 #include <QPalette>
+#include <QTextDocument>
 
 #include <cmath>
 
@@ -233,5 +234,10 @@ void paintBadge(QPainter &p, const QRectF &rect, const Account &account)
     } else {
         paintSymbolBadge(p, rect, account.badge, account.color);
     }
+}
+
+QString plainTip(const QString &text)
+{
+    return Qt::mightBeRichText(text) ? Qt::convertFromPlainText(text) : text;
 }
 }

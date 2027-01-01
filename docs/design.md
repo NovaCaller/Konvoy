@@ -103,7 +103,7 @@ print one JSON object within 10 seconds and exit with 0:
   text in the normal text colour, the others are dim), `warn` an orange dot,
   `locked` a small padlock, `off` (or anything else) a hollow circle.
 * `text` is elided at the sidebar's width. `tip` is the whole block's
-  tooltip.
+  tooltip. Both, and the buttons' tips, are plain text.
 * `buttons` are icon buttons, in this order from the left. `icon` is a theme
   icon name; `enabled` is true when left out. A click runs the same command
   with the button's `id` as its first argument (`"$1"` in the shell, so
