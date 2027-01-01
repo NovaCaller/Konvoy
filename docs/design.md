@@ -72,8 +72,10 @@ the pane turns idle. So working, done, idle, question, the notifications and
 the sound work as for Claude. The keys that end a dialog for Claude (Enter,
 Esc, a digit) don't count here; the program's title says when it was answered.
 Every 2 seconds the pane checks the terminal's foreground process: once the
-program has run, the shell back in front means it ended, and the pane shows
-exited with the Restart button, which starts the command again.
+shell that stays after the program is there, the program ended, and the pane
+shows exited with the Restart button, which starts the command again. That shell
+has `KONVOY_ENDED` in its environment; the one that starts the program has not,
+however long it takes.
 
 ## Program status
 

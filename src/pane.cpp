@@ -522,7 +522,9 @@ void Pane::start(const QString &shell, const QString &resumeSession)
         {QByteArrayLiteral("KONVOY_PANE"), m_id},
         {QByteArrayLiteral("KONVOY_DIR"), m_folder},
         {QByteArrayLiteral("KONVOY_SHELL"), shell},
-        {QByteArrayLiteral("KONVOY_COMMAND"), command},
+        // The shell that stays after a program tells with KONVOY_ENDED that it ended. Set
+        // with env, because not every shell has export.
+        {QByteArrayLiteral("KONVOY_COMMAND"), isProgram() ? command + QStringLiteral("; exec env KONVOY_ENDED=%1 \"$KONVOY_SHELL\" -i").arg(m_id) : command},
     };
     for (const auto &[name, value] : vars) {
         qputenv(name.constData(), value.toLocal8Bit());
@@ -979,17 +981,16 @@ void Pane::watchClaude()
 
 void Pane::watchProgram()
 {
-    // The program runs in the foreground of the pane's shell. Once it has run, the
-    // shell back in the foreground means it ended: the pane shows exited and offers
-    // a restart.
+    // The program runs in the foreground of the pane's shell. Once the shell that stays
+    // after it is in the foreground, it ended: the pane shows exited and offers a restart.
+    // The shell that starts the program may take its time before, so it does not count.
     const qint64 front = foregroundProcess(m_shellPid);
     if (front > 0 && front != m_shellPid) {
-        m_programSeen = true;
         if (m_exited) {
             m_exited = false;
             recompute();
         }
-    } else if (m_programSeen && !m_exited) {
+    } else if (!m_exited && (front == 0 || readEnvironmentVariable(m_shellPid, "KONVOY_ENDED") == m_id)) {
         m_exited = true;
         m_hookState = PaneState::Starting;
         m_animating = false;
